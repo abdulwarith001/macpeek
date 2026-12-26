@@ -1,0 +1,634 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* MacPeekApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* MacPeekApp.swift */; };
+		A10000070000000000000001 /* SavedMac.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000070000000000000001 /* SavedMac.swift */; };
+		A10000080000000000000001 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000001 /* KeychainStore.swift */; };
+		A10000090000000000000001 /* BonjourBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000090000000000000001 /* BonjourBrowser.swift */; };
+		A100000A0000000000000001 /* MacListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000A0000000000000001 /* MacListView.swift */; };
+		A100000B0000000000000001 /* ConnectPromptSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000B0000000000000001 /* ConnectPromptSheet.swift */; };
+		A100000C0000000000000001 /* RemoteSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000C0000000000000001 /* RemoteSessionView.swift */; };
+		A100000E0000000000000001 /* KeyboardInputBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000E0000000000000001 /* KeyboardInputBridge.swift */; };
+		A100000F0000000000000001 /* MacKeyBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000F0000000000000001 /* MacKeyBarView.swift */; };
+		A10000110000000000000001 /* TrackpadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000120000000000000001 /* TrackpadView.swift */; };
+		A10000120000000000000001 /* StreamProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* StreamProtocol.swift */; };
+		A10000130000000000000001 /* StreamClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000130000000000000001 /* StreamClient.swift */; };
+		A10000140000000000000001 /* H264VideoCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000140000000000000001 /* H264VideoCanvasView.swift */; };
+		A10000150000000000000001 /* EShareModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000150000000000000001 /* EShareModels.swift */; };
+		A10000160000000000000001 /* EShareClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000160000000000000001 /* EShareClient.swift */; };
+		A10000170000000000000001 /* TVDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000170000000000000001 /* TVDiscovery.swift */; };
+		A10000180000000000000001 /* TVPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000180000000000000001 /* TVPickerSheet.swift */; };
+		A10000190000000000000001 /* TVRemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000190000000000000001 /* TVRemoteView.swift */; };
+		A100001A0000000000000001 /* MacPeekHelperClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A0000000000000001 /* MacPeekHelperClient.swift */; };
+		A100001B0000000000000001 /* AppLockManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001B0000000000000001 /* AppLockManager.swift */; };
+		A100001D0000000000000001 /* WakeOnLANService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001D0000000000000001 /* WakeOnLANService.swift */; };
+		A100001C0000000000000001 /* AppLockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001C0000000000000001 /* AppLockView.swift */; };
+		A10000100000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000100000000000000001 /* Assets.xcassets */; };
+		A20000020000000000000001 /* StreamProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* StreamProtocolTests.swift */; };
+		A30000010000000000000001 /* StreamProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* StreamProtocol.swift */; };
+		A30000020000000000000001 /* H264Encoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000020000000000000001 /* H264Encoder.swift */; };
+		A30000030000000000000001 /* ScreenStreamer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000030000000000000001 /* ScreenStreamer.swift */; };
+		A30000040000000000000001 /* InputInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000040000000000000001 /* InputInjector.swift */; };
+		A30000050000000000000001 /* HostServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000050000000000000001 /* HostServer.swift */; };
+		A30000060000000000000001 /* MacPeekHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000060000000000000001 /* MacPeekHostApp.swift */; };
+		A30000070000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B30000090000000000000001 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000010000000000000001;
+			remoteInfo = MacPeek;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		B00000010000000000000001 /* MacPeek.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MacPeek.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000020000000000000001 /* MacPeekTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MacPeekTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000030000000000000001 /* MacPeekHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MacPeekHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000010000000000000001 /* MacPeekApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPeekApp.swift; sourceTree = "<group>"; };
+		B10000070000000000000001 /* SavedMac.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMac.swift; sourceTree = "<group>"; };
+		B10000080000000000000001 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		B10000090000000000000001 /* BonjourBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BonjourBrowser.swift; sourceTree = "<group>"; };
+		B100000A0000000000000001 /* MacListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacListView.swift; sourceTree = "<group>"; };
+		B100000B0000000000000001 /* ConnectPromptSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectPromptSheet.swift; sourceTree = "<group>"; };
+		B100000C0000000000000001 /* RemoteSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSessionView.swift; sourceTree = "<group>"; };
+		B100000E0000000000000001 /* KeyboardInputBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardInputBridge.swift; sourceTree = "<group>"; };
+		B100000F0000000000000001 /* MacKeyBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacKeyBarView.swift; sourceTree = "<group>"; };
+		B10000120000000000000001 /* TrackpadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackpadView.swift; sourceTree = "<group>"; };
+		B10000130000000000000001 /* StreamClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamClient.swift; sourceTree = "<group>"; };
+		B10000140000000000000001 /* H264VideoCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = H264VideoCanvasView.swift; sourceTree = "<group>"; };
+		B10000150000000000000001 /* EShareModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EShareModels.swift; sourceTree = "<group>"; };
+		B10000160000000000000001 /* EShareClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EShareClient.swift; sourceTree = "<group>"; };
+		B10000170000000000000001 /* TVDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVDiscovery.swift; sourceTree = "<group>"; };
+		B10000180000000000000001 /* TVPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVPickerSheet.swift; sourceTree = "<group>"; };
+		B10000190000000000000001 /* TVRemoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVRemoteView.swift; sourceTree = "<group>"; };
+		B100001A0000000000000001 /* MacPeekHelperClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPeekHelperClient.swift; sourceTree = "<group>"; };
+		B100001B0000000000000001 /* AppLockManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockManager.swift; sourceTree = "<group>"; };
+		B100001D0000000000000001 /* WakeOnLANService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeOnLANService.swift; sourceTree = "<group>"; };
+		B100001C0000000000000001 /* AppLockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockView.swift; sourceTree = "<group>"; };
+		B10000100000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B10000110000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B20000020000000000000001 /* StreamProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProtocolTests.swift; sourceTree = "<group>"; };
+		B30000010000000000000001 /* StreamProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProtocol.swift; sourceTree = "<group>"; };
+		B30000020000000000000001 /* H264Encoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = H264Encoder.swift; sourceTree = "<group>"; };
+		B30000030000000000000001 /* ScreenStreamer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenStreamer.swift; sourceTree = "<group>"; };
+		B30000040000000000000001 /* InputInjector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjector.swift; sourceTree = "<group>"; };
+		B30000050000000000000001 /* HostServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostServer.swift; sourceTree = "<group>"; };
+		B30000060000000000000001 /* MacPeekHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPeekHostApp.swift; sourceTree = "<group>"; };
+		B30000070000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B30000080000000000000001 /* MacPeekHost.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MacPeekHost.entitlements; sourceTree = "<group>"; };
+		B30000090000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F10000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F10000030000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000010000000000000001 /* MacPeek */,
+				G10000070000000000000001 /* Shared */,
+				G10000080000000000000001 /* MacPeekHost */,
+				G10000060000000000000001 /* MacPeekTests */,
+				G00000020000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G00000020000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B00000010000000000000001 /* MacPeek.app */,
+				B00000020000000000000001 /* MacPeekTests.xctest */,
+				B00000030000000000000001 /* MacPeekHost.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		G10000010000000000000001 /* MacPeek */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* MacPeekApp.swift */,
+				G10000090000000000000001 /* Stream */,
+				G100000A0000000000000001 /* TV */,
+				G10000030000000000000001 /* Models */,
+				G10000040000000000000001 /* Services */,
+				G10000050000000000000001 /* Views */,
+				B10000100000000000000001 /* Assets.xcassets */,
+				B10000110000000000000001 /* Info.plist */,
+			);
+			path = MacPeek;
+			sourceTree = "<group>";
+		};
+		G10000030000000000000001 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				B10000070000000000000001 /* SavedMac.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		G10000040000000000000001 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				B10000080000000000000001 /* KeychainStore.swift */,
+				B10000090000000000000001 /* BonjourBrowser.swift */,
+				B100001B0000000000000001 /* AppLockManager.swift */,
+				B100001D0000000000000001 /* WakeOnLANService.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		G10000050000000000000001 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				B100000A0000000000000001 /* MacListView.swift */,
+				B100000B0000000000000001 /* ConnectPromptSheet.swift */,
+				B100000C0000000000000001 /* RemoteSessionView.swift */,
+				B100000E0000000000000001 /* KeyboardInputBridge.swift */,
+				B100000F0000000000000001 /* MacKeyBarView.swift */,
+				B10000120000000000000001 /* TrackpadView.swift */,
+				B100001C0000000000000001 /* AppLockView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		G10000060000000000000001 /* MacPeekTests */ = {
+			isa = PBXGroup;
+			children = (
+				B20000020000000000000001 /* StreamProtocolTests.swift */,
+			);
+			path = MacPeekTests;
+			sourceTree = "<group>";
+		};
+		G10000070000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				B30000010000000000000001 /* StreamProtocol.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		G10000080000000000000001 /* MacPeekHost */ = {
+			isa = PBXGroup;
+			children = (
+				B30000020000000000000001 /* H264Encoder.swift */,
+				B30000030000000000000001 /* ScreenStreamer.swift */,
+				B30000040000000000000001 /* InputInjector.swift */,
+				B30000050000000000000001 /* HostServer.swift */,
+				B30000060000000000000001 /* MacPeekHostApp.swift */,
+				B30000070000000000000001 /* Info.plist */,
+				B30000080000000000000001 /* MacPeekHost.entitlements */,
+				B30000090000000000000001 /* Assets.xcassets */,
+			);
+			path = MacPeekHost;
+			sourceTree = "<group>";
+		};
+		G10000090000000000000001 /* Stream */ = {
+			isa = PBXGroup;
+			children = (
+				B10000130000000000000001 /* StreamClient.swift */,
+				B10000140000000000000001 /* H264VideoCanvasView.swift */,
+			);
+			path = Stream;
+			sourceTree = "<group>";
+		};
+		G100000A0000000000000001 /* TV */ = {
+			isa = PBXGroup;
+			children = (
+				B10000150000000000000001 /* EShareModels.swift */,
+				B10000160000000000000001 /* EShareClient.swift */,
+				B10000170000000000000001 /* TVDiscovery.swift */,
+				B10000180000000000000001 /* TVPickerSheet.swift */,
+				B10000190000000000000001 /* TVRemoteView.swift */,
+				B100001A0000000000000001 /* MacPeekHelperClient.swift */,
+			);
+			path = TV;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E10000010000000000000001 /* MacPeek */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = H10000020000000000000001 /* Build configuration list for PBXNativeTarget "MacPeek" */;
+			buildPhases = (
+				S10000010000000000000001 /* Sources */,
+				F10000010000000000000001 /* Frameworks */,
+				R10000010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MacPeek;
+			productName = MacPeek;
+			productReference = B00000010000000000000001 /* MacPeek.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E10000020000000000000001 /* MacPeekTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = H10000030000000000000001 /* Build configuration list for PBXNativeTarget "MacPeekTests" */;
+			buildPhases = (
+				S10000020000000000000001 /* Sources */,
+				F10000020000000000000001 /* Frameworks */,
+				R10000020000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				T10000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = MacPeekTests;
+			productName = MacPeekTests;
+			productReference = B00000020000000000000001 /* MacPeekTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		E10000030000000000000001 /* MacPeekHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = H10000040000000000000001 /* Build configuration list for PBXNativeTarget "MacPeekHost" */;
+			buildPhases = (
+				S10000030000000000000001 /* Sources */,
+				F10000030000000000000001 /* Frameworks */,
+				R10000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MacPeekHost;
+			productName = MacPeekHost;
+			productReference = B00000030000000000000001 /* MacPeekHost.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					E10000010000000000000001 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					E10000020000000000000001 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = E10000010000000000000001;
+					};
+					E10000030000000000000001 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+				};
+			};
+			buildConfigurationList = H10000010000000000000001 /* Build configuration list for PBXProject "MacPeek" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G00000010000000000000001;
+			productRefGroup = G00000020000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E10000010000000000000001 /* MacPeek */,
+				E10000020000000000000001 /* MacPeekTests */,
+				E10000030000000000000001 /* MacPeekHost */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		R10000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000100000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		R10000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		R10000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A30000070000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		S10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* MacPeekApp.swift in Sources */,
+				A10000070000000000000001 /* SavedMac.swift in Sources */,
+				A10000080000000000000001 /* KeychainStore.swift in Sources */,
+				A10000090000000000000001 /* BonjourBrowser.swift in Sources */,
+				A100000A0000000000000001 /* MacListView.swift in Sources */,
+				A100000B0000000000000001 /* ConnectPromptSheet.swift in Sources */,
+				A100000C0000000000000001 /* RemoteSessionView.swift in Sources */,
+				A100000E0000000000000001 /* KeyboardInputBridge.swift in Sources */,
+				A100000F0000000000000001 /* MacKeyBarView.swift in Sources */,
+				A10000110000000000000001 /* TrackpadView.swift in Sources */,
+				A10000120000000000000001 /* StreamProtocol.swift in Sources */,
+				A10000130000000000000001 /* StreamClient.swift in Sources */,
+				A10000140000000000000001 /* H264VideoCanvasView.swift in Sources */,
+				A10000150000000000000001 /* EShareModels.swift in Sources */,
+				A10000160000000000000001 /* EShareClient.swift in Sources */,
+				A10000170000000000000001 /* TVDiscovery.swift in Sources */,
+				A10000180000000000000001 /* TVPickerSheet.swift in Sources */,
+				A10000190000000000000001 /* TVRemoteView.swift in Sources */,
+				A100001A0000000000000001 /* MacPeekHelperClient.swift in Sources */,
+				A100001B0000000000000001 /* AppLockManager.swift in Sources */,
+				A100001D0000000000000001 /* WakeOnLANService.swift in Sources */,
+				A100001C0000000000000001 /* AppLockView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		S10000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000020000000000000001 /* StreamProtocolTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		S10000030000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A30000010000000000000001 /* StreamProtocol.swift in Sources */,
+				A30000020000000000000001 /* H264Encoder.swift in Sources */,
+				A30000030000000000000001 /* ScreenStreamer.swift in Sources */,
+				A30000040000000000000001 /* InputInjector.swift in Sources */,
+				A30000050000000000000001 /* HostServer.swift in Sources */,
+				A30000060000000000000001 /* MacPeekHostApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		T10000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E10000010000000000000001 /* MacPeek */;
+			targetProxy = C10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		K10000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		K10000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		K10000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MacPeek/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.MacPeek;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		K10000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MacPeek/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.MacPeek;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		K10000050000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.MacPeekTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MacPeek.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MacPeek";
+			};
+			name = Debug;
+		};
+		K10000060000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.MacPeekTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MacPeek.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MacPeek";
+			};
+			name = Release;
+		};
+		K10000070000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = MacPeekHost/MacPeekHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MacPeekHost/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.MacPeekHost;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		K10000080000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = MacPeekHost/MacPeekHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MacPeekHost/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personal.MacPeekHost;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		H10000010000000000000001 /* Build configuration list for PBXProject "MacPeek" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K10000010000000000000001 /* Debug */,
+				K10000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		H10000020000000000000001 /* Build configuration list for PBXNativeTarget "MacPeek" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K10000030000000000000001 /* Debug */,
+				K10000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		H10000030000000000000001 /* Build configuration list for PBXNativeTarget "MacPeekTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K10000050000000000000001 /* Debug */,
+				K10000060000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		H10000040000000000000001 /* Build configuration list for PBXNativeTarget "MacPeekHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K10000070000000000000001 /* Debug */,
+				K10000080000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = D10000010000000000000001 /* Project object */;
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MacPeekTV</string>
+    <string name="accessibility_description">Draws a high-contrast red mouse cursor controlled by MacPeek on your iPhone over local Wi-Fi, and performs clicks, scrolling, and text entry.</string>
+</resources>

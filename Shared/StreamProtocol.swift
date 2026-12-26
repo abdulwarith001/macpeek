@@ -1,0 +1,472 @@
+import CryptoKit
+import Foundation
+import Network
+import Security
+
+enum StreamConstants {
+    static let bonjourServiceType = "_macpeek._tcp."
+    static let defaultPort: UInt16 = 5910
+    static let headerSize = 5
+    static let maxPayloadSize = 16 * 1024 * 1024
+    static let deviceKeyLength = 32
+    static let pairingPINLifetimeSeconds: TimeInterval = 120
+    static let protocolVersion: UInt8 = 1
+    static let websiteURL = URL(string: "https://macpeek.enigmare.xyz")!
+}
+
+enum StreamMessageType: UInt8, Sendable {
+    // Client -> Host
+    case auth = 1
+    case requestKeyframe = 2
+    case pairRequest = 3
+    case pointerMove = 10
+    case pointerButton = 11
+    case pointerClick = 12
+    case scrollPixel = 13
+    case keyEvent = 14
+    case clipboardText = 15
+
+    // Host -> Client
+    case authResult = 100
+    case streamInfo = 101
+    case videoConfig = 102
+    case videoFrame = 103
+    case error = 104
+    case pairApproved = 105
+    case hostWakeInfo = 106
+}
+
+enum StreamMouseButton: UInt8, Sendable {
+    case left = 0
+    case right = 1
+    case middle = 2
+}
+
+struct PairedCredential: Codable, Equatable, Sendable {
+    let deviceID: String
+    let key: Data
+
+    var tlsIdentity: String {
+        "dev:\(deviceID)"
+    }
+}
+
+enum StreamAuthMode: Sendable {
+    case pairing(pin: String, deviceName: String)
+    case device(PairedCredential)
+}
+
+enum StreamSessionState: Equatable, Sendable {
+    case idle
+    case connecting
+    case authenticating
+    case initializing
+    case connected(desktopName: String, width: Int, height: Int)
+    case disconnected(reason: String?)
+    case failed(message: String, needsPIN: Bool)
+}
+
+enum StreamError: LocalizedError, Sendable {
+    case connectionClosed
+    case connectionFailed(String)
+    case invalidPacket(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .connectionClosed:
+            return "Connection to Mac was closed."
+        case .connectionFailed(let reason):
+            return "Connection failed: \(reason)"
+        case .invalidPacket(let reason):
+            return "Protocol error: \(reason)"
+        }
+    }
+}
+
+/// X11-compatible key codes shared between iOS client and macOS `InputInjector`.
+enum MacKeysym {
+    static let backspace: UInt32 = 0xFF08
+    static let tab: UInt32 = 0xFF09
+    static let returnKey: UInt32 = 0xFF0D
+    static let escape: UInt32 = 0xFF1B
+    static let delete: UInt32 = 0xFFFF
+    static let home: UInt32 = 0xFF50
+    static let left: UInt32 = 0xFF51
+    static let up: UInt32 = 0xFF52
+    static let right: UInt32 = 0xFF53
+    static let down: UInt32 = 0xFF54
+    static let pageUp: UInt32 = 0xFF55
+    static let pageDown: UInt32 = 0xFF56
+    static let end: UInt32 = 0xFF57
+
+    static let shiftLeft: UInt32 = 0xFFE1
+    static let controlLeft: UInt32 = 0xFFE3
+    static let optionLeft: UInt32 = 0xFFE9
+    static let commandLeft: UInt32 = 0xFFEB
+    static let space: UInt32 = 0x0020
+
+    static func forCharacter(_ ch: Character) -> UInt32? {
+        if ch == "\n" || ch == "\r" {
+            return returnKey
+        }
+        if ch == "\t" {
+            return tab
+        }
+        guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+            return nil
+        }
+        let value = scalar.value
+        if (0x20...0x7E).contains(value) || (0xA0...0xFF).contains(value) {
+            return value
+        }
+        if value > 0xFF && value <= 0x10FFFF {
+            return 0x0100_0000 | value
+        }
+        return nil
+    }
+}
+
+enum StreamCodec {
+    static func encodePacket(type: StreamMessageType, payload: Data = Data()) -> Data {
+        var packet = Data(capacity: StreamConstants.headerSize + payload.count)
+        packet.append(type.rawValue)
+        let len = UInt32(payload.count).bigEndian
+        withUnsafeBytes(of: len) { packet.append(contentsOf: $0) }
+        packet.append(payload)
+        return packet
+    }
+
+    static func encodeDeviceAuth(deviceID: String) -> Data {
+        encodePacket(type: .auth, payload: Data(deviceID.utf8))
+    }
+
+    static func encodePairRequest(pin: String, deviceName: String) -> Data {
+        let pinBytes = Data(pin.utf8)
+        let nameBytes = Data(deviceName.utf8)
+        var data = Data(capacity: 1 + pinBytes.count + nameBytes.count)
+        data.append(UInt8(min(255, pinBytes.count)))
+        data.append(pinBytes.prefix(255))
+        data.append(nameBytes)
+        return encodePacket(type: .pairRequest, payload: data)
+    }
+
+    static func decodePairRequest(_ payload: Data) -> (pin: String, deviceName: String)? {
+        guard payload.count >= 1 else { return nil }
+        let s = payload.startIndex
+        let pinLen = Int(payload[s])
+        guard payload.count >= 1 + pinLen else { return nil }
+        let pin = String(decoding: payload[(s + 1)..<(s + 1 + pinLen)], as: UTF8.self)
+        let name = String(decoding: payload[(s + 1 + pinLen)..<payload.endIndex], as: UTF8.self)
+        return (pin, name.isEmpty ? "iPhone" : name)
+    }
+
+    static func encodePairApproved(_ credential: PairedCredential) -> Data {
+        let idBytes = Data(credential.deviceID.utf8)
+        var data = Data(capacity: 1 + idBytes.count + credential.key.count)
+        data.append(UInt8(min(255, idBytes.count)))
+        data.append(idBytes.prefix(255))
+        data.append(credential.key)
+        return encodePacket(type: .pairApproved, payload: data)
+    }
+
+    static func decodePairApproved(_ payload: Data) -> PairedCredential? {
+        guard payload.count >= 1 else { return nil }
+        let s = payload.startIndex
+        let idLen = Int(payload[s])
+        guard payload.count == 1 + idLen + StreamConstants.deviceKeyLength else { return nil }
+        let id = String(decoding: payload[(s + 1)..<(s + 1 + idLen)], as: UTF8.self)
+        let key = Data(payload[(s + 1 + idLen)..<payload.endIndex])
+        return PairedCredential(deviceID: id, key: key)
+    }
+
+    static func encodeAuthResult(ok: Bool, message: String = "") -> Data {
+        var data = Data()
+        data.append(ok ? 1 : 0)
+        data.append(Data(message.utf8))
+        return encodePacket(type: .authResult, payload: data)
+    }
+
+    static func encodeStreamInfo(
+        width: Int,
+        height: Int,
+        hostName: String,
+        protocolVersion: UInt8 = StreamConstants.protocolVersion
+    ) -> Data {
+        var data = Data()
+        data.append(protocolVersion)
+        appendUInt16BE(UInt16(clamping: width), to: &data)
+        appendUInt16BE(UInt16(clamping: height), to: &data)
+        data.append(Data(hostName.utf8))
+        return encodePacket(type: .streamInfo, payload: data)
+    }
+
+    static func decodeStreamInfo(_ payload: Data) -> (protocolVersion: UInt8, width: Int, height: Int, hostName: String)? {
+        guard payload.count >= 5 else { return nil }
+        let s = payload.startIndex
+        let version = payload[s]
+        let width = Int(readUInt16BE(payload, at: 1))
+        let height = Int(readUInt16BE(payload, at: 3))
+        let hostName = String(decoding: payload[(s + 5)..<payload.endIndex], as: UTF8.self)
+        return (version, width, height, hostName)
+    }
+
+    static func encodeVideoConfig(sps: Data, pps: Data) -> Data {
+        var data = Data(capacity: 4 + sps.count + pps.count)
+        appendUInt16BE(UInt16(sps.count), to: &data)
+        data.append(sps)
+        appendUInt16BE(UInt16(pps.count), to: &data)
+        data.append(pps)
+        return encodePacket(type: .videoConfig, payload: data)
+    }
+
+    static func decodeVideoConfig(_ payload: Data) -> (sps: Data, pps: Data)? {
+        guard payload.count >= 4 else { return nil }
+        let spsLen = Int(readUInt16BE(payload, at: 0))
+        guard payload.count >= 4 + spsLen else { return nil }
+        let s = payload.startIndex
+        let sps = Data(payload[(s + 2)..<(s + 2 + spsLen)])
+        let ppsLen = Int(readUInt16BE(payload, at: 2 + spsLen))
+        guard payload.count >= 4 + spsLen + ppsLen else { return nil }
+        let ppsStart = s + 4 + spsLen
+        let pps = Data(payload[ppsStart..<(ppsStart + ppsLen)])
+        return (sps, pps)
+    }
+
+    static func encodeVideoFrame(isKeyframe: Bool, ptsMicroseconds: UInt64, avccData: Data) -> Data {
+        var data = Data(capacity: 9 + avccData.count)
+        data.append(isKeyframe ? 1 : 0)
+        let ptsBE = ptsMicroseconds.bigEndian
+        withUnsafeBytes(of: ptsBE) { data.append(contentsOf: $0) }
+        data.append(avccData)
+        return encodePacket(type: .videoFrame, payload: data)
+    }
+
+    static func encodePointerMove(xNorm: Float, yNorm: Float) -> Data {
+        var data = Data(capacity: 8)
+        appendFloat32BE(xNorm, to: &data)
+        appendFloat32BE(yNorm, to: &data)
+        return encodePacket(type: .pointerMove, payload: data)
+    }
+
+    static func encodePointerButton(button: StreamMouseButton, down: Bool, xNorm: Float, yNorm: Float) -> Data {
+        var data = Data(capacity: 10)
+        data.append(button.rawValue)
+        data.append(down ? 1 : 0)
+        appendFloat32BE(xNorm, to: &data)
+        appendFloat32BE(yNorm, to: &data)
+        return encodePacket(type: .pointerButton, payload: data)
+    }
+
+    static func encodePointerClick(button: StreamMouseButton, count: UInt8, xNorm: Float, yNorm: Float) -> Data {
+        var data = Data(capacity: 10)
+        data.append(button.rawValue)
+        data.append(count)
+        appendFloat32BE(xNorm, to: &data)
+        appendFloat32BE(yNorm, to: &data)
+        return encodePacket(type: .pointerClick, payload: data)
+    }
+
+    static func encodeScrollPixel(dx: Float, dy: Float, xNorm: Float, yNorm: Float) -> Data {
+        var data = Data(capacity: 16)
+        appendFloat32BE(dx, to: &data)
+        appendFloat32BE(dy, to: &data)
+        appendFloat32BE(xNorm, to: &data)
+        appendFloat32BE(yNorm, to: &data)
+        return encodePacket(type: .scrollPixel, payload: data)
+    }
+
+    static func encodeKeyEvent(keysym: UInt32, down: Bool) -> Data {
+        var data = Data(capacity: 5)
+        let ksBE = keysym.bigEndian
+        withUnsafeBytes(of: ksBE) { data.append(contentsOf: $0) }
+        data.append(down ? 1 : 0)
+        return encodePacket(type: .keyEvent, payload: data)
+    }
+
+    static func encodeClipboard(text: String, pasteAfter: Bool) -> Data {
+        var data = Data()
+        data.append(pasteAfter ? 1 : 0)
+        data.append(Data(text.utf8))
+        return encodePacket(type: .clipboardText, payload: data)
+    }
+
+    static func encodeError(_ message: String) -> Data {
+        encodePacket(type: .error, payload: Data(message.utf8))
+    }
+
+    static func encodeHostWakeInfo(macAddresses: [String]) -> Data {
+        let normalized = normalizedUniqueMACAddresses(macAddresses)
+        let body: [String: Any] = ["macAddresses": normalized]
+        let payload = (try? JSONSerialization.data(withJSONObject: body, options: [])) ?? Data()
+        return encodePacket(type: .hostWakeInfo, payload: payload)
+    }
+
+    static func decodeHostWakeInfo(_ payload: Data) -> [String] {
+        guard let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              let raw = (object["macAddresses"] as? [String]) ?? (object["mac_addresses"] as? [String]) else {
+            return []
+        }
+        return normalizedUniqueMACAddresses(raw)
+    }
+
+    /// Parses and validates a 6-byte IEEE MAC address string (e.g. "AA:BB:CC:DD:EE:FF" or "aa-bb-cc-dd-ee-ff").
+    /// Rejects empty, malformed, all-zero, and broadcast addresses.
+    static func parseMACAddressBytes(_ value: String) -> [UInt8]? {
+        let cleaned = value
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: ".", with: "")
+        guard cleaned.count == 12 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(6)
+        var index = cleaned.startIndex
+        for _ in 0..<6 {
+            let next = cleaned.index(index, offsetBy: 2)
+            guard let byte = UInt8(cleaned[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        if bytes.allSatisfy({ $0 == 0x00 }) || bytes.allSatisfy({ $0 == 0xFF }) {
+            return nil
+        }
+        return bytes
+    }
+
+    static func formatMACAddress(_ bytes: [UInt8]) -> String? {
+        guard bytes.count == 6,
+              !bytes.allSatisfy({ $0 == 0x00 }),
+              !bytes.allSatisfy({ $0 == 0xFF }) else {
+            return nil
+        }
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    static func normalizedUniqueMACAddresses(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in values {
+            guard let bytes = parseMACAddressBytes(raw),
+                  let formatted = formatMACAddress(bytes),
+                  seen.insert(formatted).inserted else {
+                continue
+            }
+            result.append(formatted)
+        }
+        return result
+    }
+
+    // MARK: - Primitive Binary Helpers
+
+    static func appendUInt16BE(_ value: UInt16, to data: inout Data) {
+        let be = value.bigEndian
+        withUnsafeBytes(of: be) { data.append(contentsOf: $0) }
+    }
+
+    static func appendFloat32BE(_ value: Float, to data: inout Data) {
+        let bits = value.bitPattern.bigEndian
+        withUnsafeBytes(of: bits) { data.append(contentsOf: $0) }
+    }
+
+    static func readUInt16BE(_ data: Data, at offset: Int) -> UInt16 {
+        let s = data.startIndex + offset
+        return (UInt16(data[s]) << 8) | UInt16(data[s + 1])
+    }
+
+    static func readUInt32BE(_ data: Data, at offset: Int) -> UInt32 {
+        let s = data.startIndex + offset
+        return (UInt32(data[s]) << 24)
+            | (UInt32(data[s + 1]) << 16)
+            | (UInt32(data[s + 2]) << 8)
+            | UInt32(data[s + 3])
+    }
+
+    static func readUInt64BE(_ data: Data, at offset: Int) -> UInt64 {
+        let s = data.startIndex + offset
+        var value: UInt64 = 0
+        for i in 0..<8 {
+            value = (value << 8) | UInt64(data[s + i])
+        }
+        return value
+    }
+
+    static func readFloat32BE(_ data: Data, at offset: Int) -> Float {
+        Float(bitPattern: readUInt32BE(data, at: offset))
+    }
+}
+
+/// Native TLS 1.2 ECDHE-PSK (ChaCha20-Poly1305, Perfect Forward Secrecy) transport.
+/// Supports both one-time pairing (`"pair"` identity derived from the rotating 6-digit PIN)
+/// and permanent paired reconnects (`"dev:<id>"` identity backed by a random 256-bit key).
+enum StreamTLS {
+    static let pairingIdentity = "pair"
+
+    static func makeServerParameters(pairingPIN: String?, pairedDevices: [PairedCredential]) -> NWParameters {
+        let (params, secOptions) = baseTLSParameters()
+
+        if let pairingPIN, !pairingPIN.isEmpty {
+            addPSK(key: derivePairingPSK(from: pairingPIN), identity: pairingIdentity, to: secOptions)
+        }
+        for device in pairedDevices {
+            addPSK(key: device.key, identity: device.tlsIdentity, to: secOptions)
+        }
+
+        return params
+    }
+
+    static func makeClientParameters(authMode: StreamAuthMode) -> NWParameters {
+        let (params, secOptions) = baseTLSParameters()
+
+        switch authMode {
+        case .pairing(let pin, _):
+            addPSK(key: derivePairingPSK(from: pin), identity: pairingIdentity, to: secOptions)
+        case .device(let credential):
+            addPSK(key: credential.key, identity: credential.tlsIdentity, to: secOptions)
+        }
+
+        return params
+    }
+
+    static func derivePairingPSK(from pin: String) -> Data {
+        let input = Data("macpeek.tls.pair.v2:\(pin)".utf8)
+        let digest = SHA256.hash(data: input)
+        return Data(digest)
+    }
+
+    static func generateDeviceKey() -> Data {
+        var bytes = [UInt8](repeating: 0, count: StreamConstants.deviceKeyLength)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        precondition(status == errSecSuccess, "SecRandomCopyBytes failed with status \(status)")
+        return Data(bytes)
+    }
+
+    private static func baseTLSParameters() -> (NWParameters, sec_protocol_options_t) {
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        tcpOptions.enableKeepalive = true
+
+        let tlsOptions = NWProtocolTLS.Options()
+        let secOptions = tlsOptions.securityProtocolOptions
+        sec_protocol_options_set_min_tls_protocol_version(secOptions, .TLSv12)
+        sec_protocol_options_set_max_tls_protocol_version(secOptions, .TLSv12)
+        sec_protocol_options_append_tls_ciphersuite(
+            secOptions,
+            tls_ciphersuite_t(rawValue: UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256))!
+        )
+
+        let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
+        parameters.includePeerToPeer = true
+        parameters.allowLocalEndpointReuse = true
+        return (parameters, secOptions)
+    }
+
+    private static func addPSK(key: Data, identity: String, to secOptions: sec_protocol_options_t) {
+        let keyDispatch = key.withUnsafeBytes { DispatchData(bytes: $0) }
+        let idDispatch = Data(identity.utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+        sec_protocol_options_add_pre_shared_key(
+            secOptions,
+            keyDispatch as __DispatchData,
+            idDispatch as __DispatchData
+        )
+    }
+}

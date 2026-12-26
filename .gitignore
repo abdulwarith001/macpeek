@@ -1,0 +1,41 @@
+# macOS & Finder
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+
+# Xcode
+build/
+DerivedData/
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata/
+*.moved-aside
+*.xccheckout
+*.xcscmblueprint
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcarchive
+
+# Local signing overrides
+Local.xcconfig
+
+# Android TV helper build outputs & signing keys
+MacPeekTV/build/
+MacPeekTV/*.keystore
+MacPeekTV/*.jks
+*.apk
+*.aab
+
+# Misc
+*.pcap
+*.log

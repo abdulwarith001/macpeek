@@ -1,0 +1,639 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem('color-scheme');
+      if (saved === 'light' || saved === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch {}
+  </script>
+  <title>MacPeek — Your Mac, from across the room.</title>
+  <meta name="description" content="60 fps Mac screen mirroring, a real trackpad, automatic display wake, and an optional EShare TV remote. Pure Swift, zero third-party dependencies, MIT open source.">
+  <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0c10" media="(prefers-color-scheme: dark)">
+  <meta property="og:title" content="MacPeek — Your Mac, from across the room.">
+  <meta property="og:description" content="Tactile 60 fps remote control between your iPhone and Mac. Zero cloud, zero dependencies, MIT open source.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://macpeek.enigmare.xyz">
+  <meta property="og:image" content="https://macpeek.enigmare.xyz/assets/icon.png">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geom:wght@300..900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=16">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="MacPeek home">
+        <img src="assets/icon.png" alt="" width="24" height="24" class="brand-icon">
+        <span>MacPeek</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#capabilities">Overview</a>
+        <a href="#specs">Specs</a>
+        <a href="#setup">Setup</a>
+        <a href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer" class="nav-ext">GitHub <span aria-hidden="true">↗</span></a>
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="sr-only theme-action-dark">Switch to dark mode</span>
+          <span class="sr-only theme-action-light">Switch to light mode</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- 1. Full-Viewport Hero with Seamless Edge-to-Edge Animated Grid -->
+    <section id="top" class="hero">
+      <div class="hero-bg-grid" id="hero-bg-grid" aria-hidden="true"></div>
+
+      <div class="hero-inner">
+        <div class="hero-left">
+          <h1>Your Mac, from<br>across the room.</h1>
+          <p class="hero-lead">
+            60&nbsp;fps screen mirroring, a real trackpad, and automatic display wake — pure Swift, zero cloud, zero dependencies.
+          </p>
+
+          <div class="hero-actions">
+            <span class="copy">
+              <button
+                type="button"
+                class="btn-primary"
+                command="--copy"
+                commandfor="agent-prompt"
+                data-copy-text="Clone https://github.com/abdulwarith001/macpeek and read AGENTS.md, ARCHITECTURE.md, and SETUP.md. Then ask me whether I want to set up the Mac remote, the optional EShare Android TV remote, or both, and walk me through building and installing it on my devices.">
+                <svg class="icon-copy" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
+                <svg class="icon-check" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>
+                <span class="copy-label">Copy agent prompt</span>
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+            <a class="btn-quiet" href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer">View source <span aria-hidden="true">→</span></a>
+          </div>
+          <span id="agent-prompt" class="sr-only">Clone https://github.com/abdulwarith001/macpeek and read AGENTS.md, ARCHITECTURE.md, and SETUP.md. Then ask me whether I want to set up the Mac remote, the optional EShare Android TV remote, or both, and walk me through building and installing it on my devices.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Scroll-Presented Realistic MacBook Pro ↔ iPhone Pro Live Stage -->
+    <section class="stage-section" id="stage" aria-label="Interactive MacPeek hardware demo">
+      <div class="stage-runway" id="stage-runway">
+        <div class="stage-sticky">
+          <div class="container stage-inner">
+            <div class="stage-intro">
+              <h2 class="stage-eyebrow">Try it live</h2>
+              <div class="stage-modes" role="group" aria-label="Preview mode">
+                <button type="button" class="stage-mode-btn is-active" data-stage-mode="mirror" aria-pressed="true">Mirror</button>
+                <button type="button" class="stage-mode-btn" data-stage-mode="wake" aria-pressed="false">Sleep → Wake</button>
+            <button type="button" class="stage-mode-btn" data-stage-mode="tv" aria-pressed="false">TV Remote</button>
+          </div>
+        </div>
+
+        <div class="hardware-stage" id="hardware-stage" data-mode="mirror">
+          <!-- Curved luminous sky-cyan wireless link ribbon -->
+          <svg class="link-ribbon" viewBox="0 0 1000 460" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="ribbon-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#7C3AED" stop-opacity="0"/>
+                <stop offset="28%" stop-color="#7C3AED" stop-opacity="0.72"/>
+                <stop offset="72%" stop-color="#A855F7" stop-opacity="1"/>
+                <stop offset="100%" stop-color="#D8B4FE" stop-opacity="0.35"/>
+              </linearGradient>
+              <filter id="ribbon-glow" x="-20%" y="-40%" width="140%" height="180%">
+                <feGaussianBlur stdDeviation="5.5" result="blur"/>
+                <feMerge>
+                  <feMergeNode in="blur"/>
+                  <feMergeNode in="SourceGraphic"/>
+                </feMerge>
+              </filter>
+            </defs>
+            <path class="ribbon-base" d="M 465 225 C 585 170, 680 296, 800 228" fill="none" stroke="rgba(168,85,247,0.38)" stroke-width="2.6" stroke-linecap="round"/>
+            <path class="ribbon-pulse" d="M 465 225 C 585 170, 680 296, 800 228" fill="none" stroke="url(#ribbon-grad)" stroke-width="3.4" stroke-linecap="round" filter="url(#ribbon-glow)"/>
+            <path class="ribbon-wake-bolt" id="ribbon-wake-bolt" d="M 800 228 C 680 296, 585 170, 465 225" fill="none" stroke="#C084FC" stroke-width="5.5" stroke-linecap="round" filter="url(#ribbon-glow)"/>
+          </svg>
+
+          <!-- Left Hardware: Realistic M-Series MacBook Pro (cross-fades to Smart TV in TV mode) -->
+          <div class="hw-left" id="hw-left">
+            <div class="hw-mac" id="hw-mac">
+              <div class="mac-lid-shell">
+                <div class="mac-bezel">
+                  <div class="mac-notch" aria-hidden="true"><span class="mac-cam"></span></div>
+                  <div class="mac-display" id="mac-display">
+                    <div class="mac-glass-sheen" aria-hidden="true"></div>
+
+                    <!-- Sleep veil -->
+                    <div class="mac-sleep-veil" aria-hidden="true">
+                      <span class="sleep-label">Display Asleep</span>
+                    </div>
+
+                    <!-- Live macOS Lock Screen -->
+                    <div class="mac-lockscreen" id="mac-lockscreen" aria-hidden="true">
+                      <div class="ls-date" id="ls-date">Fri 26 Dec</div>
+                      <div class="ls-time" id="ls-time">09:26</div>
+                      <div class="ls-user">
+                        <span class="ls-avatar"></span>
+                        <span class="ls-pill">Enter password from iPhone</span>
+                      </div>
+                    </div>
+
+                    <!-- Active macOS Desktop -->
+                    <div class="mac-desktop" id="mac-desktop">
+                      <div class="mac-bar">
+                        <span class="mac-bar-left">
+                          <svg width="10" height="12" viewBox="0 0 12 14" fill="currentColor" aria-hidden="true"><path d="M9.7 7.4c0-1.6 1.3-2.4 1.4-2.4-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6-.5 0-1.3-.6-2.1-.6-1.1 0-2.1.6-2.6 1.6-1.1 2-.3 4.9.8 6.5.5.8 1.2 1.6 2 1.6.8 0 1.1-.5 2.1-.5s1.2.5 2.1.5c.9 0 1.4-.8 2-1.6.6-.9.9-1.8.9-1.8 0-.1-1.7-.7-1.7-2.6zM8 2.6c.4-.5.7-1.2.6-1.9-.6 0-1.4.4-1.8.9-.4.4-.7 1.2-.6 1.9.7 0 1.4-.4 1.8-.9z"/></svg>
+                          <strong>Finder</strong><span>File</span><span>Edit</span><span>View</span>
+                        </span>
+                        <span class="mac-bar-right"><span class="mac-dot" aria-hidden="true"></span><span>MacPeek Host</span></span>
+                      </div>
+
+                      <div class="mac-win" id="mac-win">
+                        <div class="mac-win-bar">
+                          <span class="mac-win-dots" aria-hidden="true"><i class="wd-r"></i><i class="wd-y"></i><i class="wd-g"></i></span>
+                          <span class="mac-win-title">MacPeek Host — Live</span>
+                        </div>
+                        <div class="mac-win-content">
+                          <div class="desk-row"><span class="dk">Transport</span><span class="dv">TCP 5910 · TLS 1.2</span></div>
+                          <div class="desk-row"><span class="dk">Stream</span><span class="dv">NV12 · H.264 · 60 fps</span></div>
+                          <div class="desk-row"><span class="dk">Display</span><span class="dv" id="mac-display-state">Awake · 1440×900</span></div>
+                          <div class="desk-row desk-status" id="mac-click-feedback">Waiting for trackpad input</div>
+                        </div>
+                      </div>
+
+                      <!-- Realistic macOS Dock -->
+                      <div class="mac-dock" aria-hidden="true">
+                        <span class="dock-i di-finder"></span>
+                        <span class="dock-i di-safari"></span>
+                        <span class="dock-i di-code"></span>
+                        <span class="dock-i di-term"></span>
+                        <img src="assets/icon.png" alt="" class="dock-i di-peek-img">
+                      </div>
+
+                      <span class="mac-ripple" id="mac-ripple" aria-hidden="true"></span>
+
+                      <div class="mac-cursor" id="mac-cursor" aria-hidden="true">
+                        <svg width="18" height="24" viewBox="0 0 16 22" fill="none">
+                          <path d="M1.5 1.5L1.5 17.8L5.4 14.1L8.4 20.1L10.8 18.9L7.9 12.9L13.4 12.9L1.5 1.5Z" fill="#0B0F17" stroke="#FFFFFF" stroke-width="1.35" stroke-linejoin="round"/>
+                        </svg>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="mac-hinge" aria-hidden="true"></div>
+              <div class="mac-deck">
+                <div class="mac-thumb-cut" aria-hidden="true"></div>
+              </div>
+              <div class="mac-feet" aria-hidden="true"><span></span><span></span></div>
+              <div class="mac-shadow" aria-hidden="true"></div>
+            </div>
+
+            <!-- Realistic Smart TV (shown in TV Remote mode) -->
+            <div class="hw-tv" id="hw-tv" aria-hidden="true">
+              <div class="tv-frame">
+                <div class="tv-panel">
+                  <div class="tv-topbar">
+                    <span class="tv-time" id="tv-time">09:26</span>
+                    <span class="tv-net">Wi-Fi · EShare</span>
+                  </div>
+                  <div class="tv-apps-row" id="tv-apps-row">
+                    <div class="tv-tile tile-nf" data-app="0" data-name="Netflix">
+                      <svg class="tv-app-ico" viewBox="0 0 36 36" aria-hidden="true">
+                        <rect width="36" height="36" rx="8" fill="#0A0A0A"/>
+                        <path d="M11 7h4.2v22H11V7zm9.8 0H25v22h-4.2V7z" fill="#B20710"/>
+                        <path d="M11 7h4.4L25 29h-4.4L11 7z" fill="#E50914"/>
+                      </svg>
+                      <span class="tv-tile-label">Netflix</span>
+                    </div>
+                    <div class="tv-tile tile-pv is-selected" data-app="1" data-name="Prime Video">
+                      <svg class="tv-app-ico" viewBox="0 0 36 36" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="pv-bg" x1="0" y1="0" x2="1" y2="1">
+                            <stop offset="0%" stop-color="#00A8E1"/>
+                            <stop offset="100%" stop-color="#0055A4"/>
+                          </linearGradient>
+                        </defs>
+                        <rect width="36" height="36" rx="8" fill="url(#pv-bg)"/>
+                        <text x="18" y="18.5" text-anchor="middle" fill="#FFFFFF" font-family="ui-sans-serif, -apple-system, sans-serif" font-size="8.6" font-weight="800" letter-spacing="-0.3">prime</text>
+                        <path d="M9.5 22.8c4.8 3.6 12.2 3.6 17 .1" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+                        <path d="M24.2 21.6l2.6 1.1-.8 2.7" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                      <span class="tv-tile-label">Prime Video</span>
+                    </div>
+                    <div class="tv-tile tile-yt" data-app="2" data-name="YouTube">
+                      <svg class="tv-app-ico" viewBox="0 0 36 36" aria-hidden="true">
+                        <rect width="36" height="36" rx="8" fill="#FFFFFF"/>
+                        <rect x="6" y="10" width="24" height="16" rx="4.5" fill="#FF0000"/>
+                        <path d="M15.6 14.3l6.8 3.7-6.8 3.7v-7.4z" fill="#FFFFFF"/>
+                      </svg>
+                      <span class="tv-tile-label">YouTube</span>
+                    </div>
+                    <div class="tv-tile tile-sp" data-app="3" data-name="Spotify">
+                      <svg class="tv-app-ico" viewBox="0 0 36 36" aria-hidden="true">
+                        <rect width="36" height="36" rx="8" fill="#121212"/>
+                        <circle cx="18" cy="18" r="11.5" fill="#1ED760"/>
+                        <path d="M12.2 14.8c4-.9 8.2-.5 11.7 1.3" fill="none" stroke="#121212" stroke-width="2.1" stroke-linecap="round"/>
+                        <path d="M13 18.4c3.3-.7 6.8-.3 9.7 1.2" fill="none" stroke="#121212" stroke-width="1.8" stroke-linecap="round"/>
+                        <path d="M13.9 21.8c2.6-.5 5.4-.2 7.6 1" fill="none" stroke="#121212" stroke-width="1.5" stroke-linecap="round"/>
+                      </svg>
+                      <span class="tv-tile-label">Spotify</span>
+                    </div>
+                    <div class="tv-tile tile-ch" data-app="4" data-name="Chrome">
+                      <svg class="tv-app-ico" viewBox="0 0 36 36" aria-hidden="true">
+                        <rect width="36" height="36" rx="8" fill="#FFFFFF"/>
+                        <circle cx="18" cy="18" r="11" fill="#4285F4"/>
+                        <path d="M18 7a11 11 0 0 1 9.53 5.5H18a5.5 5.5 0 0 0-4.76 2.75L8.47 12.5A11 11 0 0 1 18 7z" fill="#EA4335"/>
+                        <path d="M27.53 12.5A11 11 0 0 1 18 29l4.76-8.25A5.5 5.5 0 0 0 18 12.5h9.53z" fill="#FBBC04"/>
+                        <path d="M8.47 12.5l4.77 8.25a5.5 5.5 0 0 0 9.52 0L18 29A11 11 0 0 1 8.47 12.5z" fill="#34A853"/>
+                        <circle cx="18" cy="18" r="5.3" fill="#FFFFFF"/>
+                        <circle cx="18" cy="18" r="4.1" fill="#4285F4"/>
+                      </svg>
+                      <span class="tv-tile-label">Chrome</span>
+                    </div>
+                  </div>
+                  <div class="tv-status-line" id="tv-status-line">Red Cursor ready · 60 fps</div>
+                  <div class="tv-red-arrow" id="tv-red-arrow">
+                    <svg width="22" height="28" viewBox="0 0 16 22" fill="none">
+                      <path d="M1.5 1.5L1.5 17.8L5.4 14.1L8.4 20.1L10.8 18.9L7.9 12.9L13.4 12.9L1.5 1.5Z" fill="#FF2424" stroke="#000000" stroke-width="1.75" stroke-linejoin="round"/>
+                    </svg>
+                  </div>
+                </div>
+                <div class="tv-chin-led"></div>
+              </div>
+              <div class="tv-feet"><span></span><span></span></div>
+              <div class="mac-shadow" aria-hidden="true"></div>
+            </div>
+          </div>
+
+          <!-- Right Hardware: Realistic Chamfered Titanium iPhone Pro -->
+          <div class="hw-phone" id="hw-phone">
+            <div class="iphone-hw">
+              <!-- Physical side buttons -->
+              <span class="ip-btn ip-action" aria-hidden="true"></span>
+              <span class="ip-btn ip-vol-up" aria-hidden="true"></span>
+              <span class="ip-btn ip-vol-dn" aria-hidden="true"></span>
+              <span class="ip-btn ip-power" aria-hidden="true"></span>
+
+              <div class="iphone-bezel">
+                <div class="phone-glass">
+                  <div class="ip-status-bar" aria-hidden="true">
+                    <span id="ip-clock">09:26</span>
+                    <div class="phone-island"><span class="island-lens"></span></div>
+                    <span class="ip-icons">
+                      <svg width="14" height="10" viewBox="0 0 14 10" fill="currentColor"><rect x="0" y="6" width="2.2" height="4" rx=".6"/><rect x="3.4" y="4" width="2.2" height="6" rx=".6"/><rect x="6.8" y="2" width="2.2" height="8" rx=".6"/><rect x="10.2" y="0" width="2.2" height="10" rx=".6"/></svg>
+                      <span class="ip-bat"></span>
+                    </span>
+                  </div>
+
+                  <!-- Mac Controller Screen -->
+                  <div class="pg-view pg-mac-view" id="pg-mac-view">
+                    <div class="pg-head">
+                      <div>
+                        <div class="pg-title">MacBook Pro</div>
+                        <div class="pg-sub" id="pg-sub">Connected · 60 fps</div>
+                      </div>
+                      <span class="pg-live-dot" id="pg-live-dot" aria-hidden="true"></span>
+                    </div>
+
+                    <!-- Shown when awake -->
+                    <div class="pg-awake-controls" id="pg-awake-controls">
+                      <div class="pg-trackpad" id="pg-trackpad" role="application" aria-label="Interactive demo trackpad. Move pointer to drive the MacBook cursor.">
+                        <div class="pg-grid" aria-hidden="true"></div>
+                        <div class="pg-coach" id="pg-coach" aria-hidden="true">
+                          <span class="coach-ring"></span>
+                          <strong class="coach-title" id="coach-title">Slide here to steer the Mac</strong>
+                          <span class="coach-sub" id="coach-sub">Tap Left / Right below to click</span>
+                        </div>
+                        <span class="pg-persist-hint" id="pg-persist-hint" aria-hidden="true">Move to steer · Left / Right to click</span>
+                        <span class="pg-coords" id="pg-coords"></span>
+                        <span class="pg-touch" id="pg-touch" aria-hidden="true"></span>
+                      </div>
+                      <div class="pg-buttons">
+                        <button type="button" class="pg-btn" id="pg-left">Left</button>
+                        <button type="button" class="pg-btn" id="pg-right">Right</button>
+                      </div>
+                    </div>
+
+                    <!-- Shown when sleeping in Sleep -> Wake mode -->
+                    <div class="pg-sleep-controls" id="pg-sleep-controls" hidden>
+                      <div class="pg-sleep-card">
+                        <span class="pg-sleep-state">Display asleep · tap to wake</span>
+                        <span class="connect-pulse-wrap">
+                          <button type="button" class="pg-connect-btn" id="pg-connect-btn">Connect</button>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- TV Remote Screen -->
+                  <div class="pg-view pg-tv-view" id="pg-tv-view" hidden>
+                    <div class="pg-head">
+                      <div>
+                        <div class="pg-title">Smart TV</div>
+                        <div class="pg-sub">Red Cursor · Live</div>
+                      </div>
+                    </div>
+                    <div class="pg-dpad" id="pg-dpad">
+                      <span class="dpad-coach" id="dpad-coach" aria-hidden="true"></span>
+                      <button type="button" class="dp-btn dp-up" data-dir="up" aria-label="D-pad up">▲</button>
+                      <button type="button" class="dp-btn dp-left" data-dir="left" aria-label="D-pad left">◀</button>
+                      <button type="button" class="dp-btn dp-ok" data-dir="ok" aria-label="D-pad OK">OK</button>
+                      <button type="button" class="dp-btn dp-right" data-dir="right" aria-label="D-pad right">▶</button>
+                      <button type="button" class="dp-btn dp-down" data-dir="down" aria-label="D-pad down">▼</button>
+                    </div>
+                    <p class="pg-tv-hint" aria-hidden="true">Tap arrows to move · OK to launch</p>
+                    <div class="pg-tv-dock" aria-hidden="true">
+                      <span><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4 2.5 7.5 6 11"/><path d="M3 7.5h6.5a3.5 3.5 0 1 1 0 7H8"/></svg>Back</span>
+                      <span><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.2 8 2.5l5.5 4.7"/><path d="M4.2 6.2V13h7.6V6.2"/></svg>Home</span>
+                      <span><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3.5" width="12.4" height="9" rx="1.6"/><path d="M4.5 6.8h1m2 0h1m2 0h1M5.2 9.8h5.6"/></svg>Type</span>
+                    </div>
+                  </div>
+
+                  <div class="ip-home-bar" aria-hidden="true"></div>
+                </div>
+              </div>
+              <div class="phone-shadow" aria-hidden="true"></div>
+            </div>
+          </div>
+        </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Pinned 4-Beat Capabilities Story -->
+    <section id="capabilities" class="story-section" aria-label="What MacPeek does">
+      <div class="story-runway" id="story-runway">
+        <div class="story-sticky" data-beat="0">
+          <div class="story-grain" aria-hidden="true"></div>
+          <div class="container story-inner">
+            <div class="story-stage" id="story-stage">
+              <article class="story-beat is-active" data-beat-index="0">
+                <div class="story-glyph" aria-hidden="true">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
+                </div>
+                <p class="story-count">01 / 04</p>
+                <h2>Control your Mac from the couch.</h2>
+                <p class="story-lead">See your Mac screen live on your iPhone. Move the pointer, scroll, zoom, and type from anywhere in the room.</p>
+              </article>
+
+              <article class="story-beat is-upcoming" data-beat-index="1">
+                <div class="story-glyph" aria-hidden="true">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4"/><path d="M6.34 6.34A8 8 0 1 0 17.66 6.34"/></svg>
+                </div>
+                <p class="story-count">02 / 04</p>
+                <h2>Wake it without getting up.</h2>
+                <p class="story-lead">If your Mac falls asleep with the lid open, just tap Connect. The screen lights right up so you can unlock it from your phone.</p>
+              </article>
+
+              <article class="story-beat is-upcoming" data-beat-index="2">
+                <div class="story-glyph" aria-hidden="true">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="3"/><circle cx="12" cy="9" r="2.2"/><path d="M10 15h4M10 18h4"/></svg>
+                </div>
+                <p class="story-count">03 / 04</p>
+                <h2>Works as your TV remote, too.</h2>
+                <p class="story-lead">No plastic remote needed. Steer a smooth pointer, control volume, search your apps, and launch them right from your phone. Works with EShare smart TVs.</p>
+              </article>
+
+              <article class="story-beat is-upcoming" data-beat-index="3">
+                <div class="story-glyph" aria-hidden="true">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+                </div>
+                <p class="story-count">04 / 04</p>
+                <h2>Private by default. Just your Wi-Fi.</h2>
+                <p class="story-lead">No accounts, no cloud, no subscriptions. Everything stays directly between your own devices, locked behind Face ID.</p>
+              </article>
+            </div>
+
+            <nav class="story-rail" aria-label="Capability steps">
+              <div class="story-track" aria-hidden="true">
+                <span class="story-fill" id="story-fill"></span>
+              </div>
+              <button type="button" class="story-dot is-active" data-story-jump="0" aria-label="Step 1: Control your Mac"><i class="story-node" aria-hidden="true"></i><span>01</span></button>
+              <button type="button" class="story-dot" data-story-jump="1" aria-label="Step 2: Wake it without getting up"><i class="story-node" aria-hidden="true"></i><span>02</span></button>
+              <button type="button" class="story-dot" data-story-jump="2" aria-label="Step 3: Works as your TV remote"><i class="story-node" aria-hidden="true"></i><span>03</span></button>
+              <button type="button" class="story-dot" data-story-jump="3" aria-label="Step 4: Private by default"><i class="story-node" aria-hidden="true"></i><span>04</span></button>
+            </nav>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Calm Architecture & Security Inspector (pinned runway with machined steel bolt reveal + reading hold) -->
+    <section id="specs" class="blueprint-section" aria-labelledby="specs-heading">
+      <div class="bp-runway" id="bp-runway">
+        <div class="bp-sticky">
+          <div class="container bp-reveal-frame" id="bp-reveal-frame">
+            <div class="bp-reveal-content" id="bp-reveal-content">
+              <div class="chapter-head blueprint-head">
+                <h2 id="specs-heading">Engineered like a<br>hardware manual.</h2>
+              </div>
+
+              <div class="bp-tabs" role="tablist" aria-label="Architecture stages">
+                <button type="button" class="bp-node is-active" role="tab" aria-selected="true" aria-controls="bp-panel" data-bp-node="iphone">
+                  <span class="bp-node-id">01</span><span>iPhone</span>
+                </button>
+                <button type="button" class="bp-node" role="tab" aria-selected="false" aria-controls="bp-panel" data-bp-node="tunnel">
+                  <span class="bp-node-id">02</span><span>Tunnel</span>
+                </button>
+                <button type="button" class="bp-node" role="tab" aria-selected="false" aria-controls="bp-panel" data-bp-node="host">
+                  <span class="bp-node-id">03</span><span>Mac Host</span>
+                </button>
+                <button type="button" class="bp-node" role="tab" aria-selected="false" aria-controls="bp-panel" data-bp-node="wake">
+                  <span class="bp-node-id">04</span><span>Wake</span>
+                </button>
+                <button type="button" class="bp-node" role="tab" aria-selected="false" aria-controls="bp-panel" data-bp-node="tv">
+                  <span class="bp-node-id">05</span><span>TV Remote</span>
+                </button>
+              </div>
+
+              <div class="bp-inspector" id="bp-panel" role="tabpanel" aria-live="polite">
+                <div class="bp-inspector-main">
+                  <h3 class="bp-insp-title" id="bp-insp-title">Locked every time you leave.</h3>
+                  <p class="bp-insp-body" id="bp-insp-body">Face ID or passcode locks the app with zero grace period and an instant privacy shield. Your 256-bit pairing key lives strictly in the Apple Keychain — never in plaintext.</p>
+                </div>
+                <dl class="bp-insp-specs" id="bp-insp-specs">
+                  <div><dt>Lock</dt><dd>Face ID / Passcode · 0s grace</dd></div>
+                  <div><dt>Keys</dt><dd>256-bit · Apple Keychain</dd></div>
+                  <div><dt>Targets</dt><dd>iOS 17+ · Android Go</dd></div>
+                  <div><dt>Packages</dt><dd>0 third-party dependencies</dd></div>
+                </dl>
+              </div>
+            </div>
+
+            <!-- Photorealistic CNC Machined Brushed-Steel Hex-Bolt Roll -->
+            <div class="bp-bolt-actor" id="bp-bolt-actor" aria-hidden="true">
+              <div class="bp-bolt-spin" id="bp-bolt-spin">
+                <img src="assets/bolt.webp" alt="" width="680" height="680" class="bp-bolt-img" decoding="async">
+              </div>
+              <div class="bp-bolt-sheen"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Agent-First Free & Private Setup + Honest Limits -->
+    <section id="setup" class="section setup-section" aria-labelledby="setup-heading">
+      <div class="container">
+      <div class="chapter-head setup-head">
+        <p class="chapter-index">Install · Free &amp; Open Source</p>
+        <h2 id="setup-heading">100% free.<br>100% private.</h2>
+        <p class="setup-lead">No subscriptions, no accounts, no cloud. Pick what you want to set up, copy the prompt, and paste it into Claude, Gemini, ChatGPT, or Codex — it walks you through every step.</p>
+      </div>
+
+      <div class="setup-tabs tabs">
+        <div class="tablist" focusgroup="tablist nomemory" aria-label="Setup guides">
+          <button type="button" id="tab-mac" aria-selected="true" focusgroupstart>Mac Remote</button>
+          <button type="button" id="tab-tv" aria-selected="false">TV Remote</button>
+          <button type="button" id="tab-tailscale" aria-selected="false">Tailscale</button>
+        </div>
+
+        <div role="tabpanel" id="panel-mac" aria-labelledby="tab-mac">
+          <div class="panel-inner">
+            <dl class="app-pair">
+              <div>
+                <dt>MacPeekHost <span>on your Mac</span></dt>
+                <dd>Quiet menu-bar app that streams your screen and wakes the display when you connect.</dd>
+              </div>
+              <div>
+                <dt>MacPeek <span>on your iPhone</span></dt>
+                <dd>Your live viewer, trackpad, keyboard, and Face ID lock.</dd>
+              </div>
+            </dl>
+
+            <div class="cmd-card prompt-card">
+              <div class="cmd-head">
+                <span>Copy &amp; paste this prompt into your AI agent</span>
+                <span class="copy">
+                  <button
+                    type="button"
+                    class="copy-icon-btn"
+                    command="--copy"
+                    commandfor="prompt-mac"
+                    data-copy-text="Clone https://github.com/abdulwarith001/macpeek and read AGENTS.md, ARCHITECTURE.md, and SETUP.md. I want to set up the Mac Remote (MacPeekHost on my Mac + MacPeek on my iPhone). Walk me through building and installing both apps step by step."
+                    aria-label="Copy Mac Remote agent prompt">
+                    <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
+                    <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+              <p class="agent-prompt-text" id="prompt-mac">Clone https://github.com/abdulwarith001/macpeek and read AGENTS.md, ARCHITECTURE.md, and SETUP.md. I want to set up the Mac Remote (MacPeekHost on my Mac + MacPeek on my iPhone). Walk me through building and installing both apps step by step.</p>
+            </div>
+
+            <p class="panel-note">Requires Xcode and any Apple ID — a <strong>free Apple ID works</strong> (reinstall every 7 days).</p>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-tv" aria-labelledby="tab-tv" hidden="until-found">
+          <div class="panel-inner">
+            <dl class="app-pair">
+              <div>
+                <dt>MacPeekTV <span>on your Android TV</span></dt>
+                <dd>Tiny optional helper (~29 KB) that adds a smooth red cursor, app search, and direct typing.</dd>
+              </div>
+              <div>
+                <dt>MacPeek <span>on your iPhone</span></dt>
+                <dd>Your D-pad, cursor pad, volume slider, keyboard, and app launcher.</dd>
+              </div>
+            </dl>
+
+            <div class="cmd-card prompt-card">
+              <div class="cmd-head">
+                <span>Copy &amp; paste this prompt into your AI agent</span>
+                <span class="copy">
+                  <button
+                    type="button"
+                    class="copy-icon-btn"
+                    command="--copy"
+                    commandfor="prompt-tv"
+                    data-copy-text="Clone https://github.com/abdulwarith001/macpeek and read AGENTS.md, ARCHITECTURE.md, and SETUP.md. I want to set up the EShare Android TV Remote (MacPeekTV on my TV + MacPeek on my iPhone). First help me confirm my TV runs EShare, then walk me through installing both apps and turning USB debugging off when we finish."
+                    aria-label="Copy TV Remote agent prompt">
+                    <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
+                    <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+              <p class="agent-prompt-text" id="prompt-tv">Clone https://github.com/abdulwarith001/macpeek and read AGENTS.md, ARCHITECTURE.md, and SETUP.md. I want to set up the EShare Android TV Remote (MacPeekTV on my TV + MacPeek on my iPhone). First help me confirm my TV runs EShare, then walk me through installing both apps and turning USB debugging off when we finish.</p>
+            </div>
+
+            <p class="panel-note">For <strong>EShare-based Android TVs</strong> only (tested on itel L4360N) — not Samsung Tizen, LG webOS, Roku, or Apple TV. Turn <strong>USB debugging OFF</strong> once finished.</p>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-tailscale" aria-labelledby="tab-tailscale" hidden="until-found">
+          <div class="panel-inner">
+            <p class="panel-lead">Control your Mac away from home without port forwarding or cloud relays.</p>
+            <ol class="clean-steps">
+              <li>Install <strong>Tailscale</strong> on both your Mac and iPhone and join the same tailnet.</li>
+              <li>Tap <strong>+</strong> in MacPeek and enter your Mac's Tailscale IP (<code>100.x.y.z</code>, port <code>5910</code>).</li>
+              <li>Pair once with the 6-digit PIN from MacPeekHost.</li>
+            </ol>
+          </div>
+        </div>
+
+        <p class="manual-note">Prefer doing it manually? Every build command lives in <a href="https://github.com/abdulwarith001/macpeek/blob/main/SETUP.md" target="_blank" rel="noopener noreferrer">SETUP.md on GitHub</a>.</p>
+      </div>
+
+      <!-- Honest Limits Accordion -->
+      <div class="limits-block" id="faq" aria-labelledby="limits-heading">
+        <h3 id="limits-heading" class="limits-title">Honest limits</h3>
+        <div class="accordion">
+          <details>
+            <summary>Why do I need Xcode to install on iPhone?</summary>
+            <div class="faq-body">
+              <p>Stock iPhones cannot install unsigned <code>.ipa</code> files. Signing locally with a free Apple ID in Xcode is the sanctioned path without a $99/yr developer membership — reinstall every 7 days.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Does it wake my Mac when the lid is closed?</summary>
+            <div class="faq-body">
+              <p>With the <strong>lid open</strong> and display asleep, tapping Connect wakes the screen straight to your lock screen cleanly. With the <strong>lid closed</strong> and no external monitor, macOS enforces clamshell sleep to prevent overheating. MacPeek respects that limit.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Can it turn on a fully shut-down Mac or TV?</summary>
+            <div class="faq-body">
+              <p>No. Wake-on-LAN only wakes a Mac from Sleep (best on Ethernet or light Wi-Fi sleep). And many EShare TVs (including the itel L4360N) cut Wi-Fi power in standby — turning one back on from off requires an infrared blaster (~$10–$15) or HDMI-CEC.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Is saving my Mac's MAC address on my iPhone safe?</summary>
+            <div class="faq-body">
+              <p>Yes. A MAC address isn't a password or login key — routers don't forward it online, and every local device already sees it via ARP. Your 256-bit pairing key lives strictly in the Apple Keychain.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <div class="footer-row">
+      <div class="footer-brand">
+        <img src="assets/icon.png" alt="" width="20" height="20" class="brand-icon">
+        <span>MacPeek — strictly local, zero dependencies.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="https://github.com/abdulwarith001/macpeek/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="script.js?v=15" defer></script>
+</body>
+</html>

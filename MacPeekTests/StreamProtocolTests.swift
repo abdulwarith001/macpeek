@@ -1,0 +1,104 @@
+import Foundation
+import XCTest
+@testable import MacPeek
+
+final class StreamProtocolTests: XCTestCase {
+    func testPacketFramingHeaderAndPayload() {
+        let payload = Data("123456".utf8)
+        let packet = StreamCodec.encodePacket(type: .auth, payload: payload)
+        XCTAssertEqual(packet.count, StreamConstants.headerSize + payload.count)
+        XCTAssertEqual(packet[0], StreamMessageType.auth.rawValue)
+        XCTAssertEqual(Int(StreamCodec.readUInt32BE(packet, at: 1)), payload.count)
+        XCTAssertEqual(Data(packet.dropFirst(StreamConstants.headerSize)), payload)
+    }
+
+    func testVideoConfigRoundTrip() {
+        let sps = Data([0x67, 0x64, 0x00, 0x29])
+        let pps = Data([0x68, 0xEE, 0x3C, 0x80])
+        let packet = StreamCodec.encodeVideoConfig(sps: sps, pps: pps)
+        let payload = Data(packet.dropFirst(StreamConstants.headerSize))
+        let decoded = StreamCodec.decodeVideoConfig(payload)
+        XCTAssertEqual(decoded?.sps, sps)
+        XCTAssertEqual(decoded?.pps, pps)
+    }
+
+    func testPointerAndScrollCodecs() {
+        let move = StreamCodec.encodePointerMove(xNorm: 0.25, yNorm: 0.75)
+        let movePayload = Data(move.dropFirst(StreamConstants.headerSize))
+        XCTAssertEqual(movePayload.count, 8)
+        XCTAssertEqual(StreamCodec.readFloat32BE(movePayload, at: 0), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(StreamCodec.readFloat32BE(movePayload, at: 4), 0.75, accuracy: 0.0001)
+
+        let scroll = StreamCodec.encodeScrollPixel(dx: -12.5, dy: 44.0, xNorm: 0.5, yNorm: 0.5)
+        let scrollPayload = Data(scroll.dropFirst(StreamConstants.headerSize))
+        XCTAssertEqual(scrollPayload.count, 16)
+        XCTAssertEqual(StreamCodec.readFloat32BE(scrollPayload, at: 0), -12.5, accuracy: 0.0001)
+        XCTAssertEqual(StreamCodec.readFloat32BE(scrollPayload, at: 4), 44.0, accuracy: 0.0001)
+    }
+
+    func testPairRequestAndApprovedCodecs() {
+        let reqPacket = StreamCodec.encodePairRequest(pin: "482910", deviceName: "iPhone 12 Pro")
+        let reqPayload = Data(reqPacket.dropFirst(StreamConstants.headerSize))
+        let decodedReq = StreamCodec.decodePairRequest(reqPayload)
+        XCTAssertEqual(decodedReq?.pin, "482910")
+        XCTAssertEqual(decodedReq?.deviceName, "iPhone 12 Pro")
+
+        let key = StreamTLS.generateDeviceKey()
+        XCTAssertEqual(key.count, StreamConstants.deviceKeyLength)
+        let credential = PairedCredential(deviceID: "device-uuid-123", key: key)
+        let approvedPacket = StreamCodec.encodePairApproved(credential)
+        let approvedPayload = Data(approvedPacket.dropFirst(StreamConstants.headerSize))
+        let decodedCred = StreamCodec.decodePairApproved(approvedPayload)
+        XCTAssertEqual(decodedCred, credential)
+    }
+
+    func testStreamInfoIncludesProtocolVersion() {
+        let packet = StreamCodec.encodeStreamInfo(width: 1920, height: 1200, hostName: "Studio Mac")
+        let payload = Data(packet.dropFirst(StreamConstants.headerSize))
+        let decoded = StreamCodec.decodeStreamInfo(payload)
+        XCTAssertEqual(decoded?.protocolVersion, StreamConstants.protocolVersion)
+        XCTAssertEqual(decoded?.width, 1920)
+        XCTAssertEqual(decoded?.height, 1200)
+        XCTAssertEqual(decoded?.hostName, "Studio Mac")
+    }
+
+    func testKeysymMapping() {
+        XCTAssertEqual(MacKeysym.forCharacter("a"), 0x61)
+        XCTAssertEqual(MacKeysym.forCharacter("\n"), MacKeysym.returnKey)
+        XCTAssertEqual(MacKeysym.forCharacter("\t"), MacKeysym.tab)
+        XCTAssertEqual(MacKeysym.forCharacter("€"), 0x0100_20AC)
+    }
+
+    func testHostWakeInfoRoundTripAndMACValidation() {
+        let packet = StreamCodec.encodeHostWakeInfo(macAddresses: [
+            "00:11:22:33:44:55",
+            "00-11-22-33-44-55",
+            "66:77:88:99:aa:bb",
+            "00:00:00:00:00:00",
+            "FF:FF:FF:FF:FF:FF",
+            "not-a-mac"
+        ])
+        XCTAssertEqual(packet[0], StreamMessageType.hostWakeInfo.rawValue)
+        let payload = Data(packet.dropFirst(StreamConstants.headerSize))
+        XCTAssertEqual(
+            StreamCodec.decodeHostWakeInfo(payload),
+            ["00:11:22:33:44:55", "66:77:88:99:AA:BB"]
+        )
+
+        let snakeCasePayload = Data(#"{"mac_addresses":["aa:bb:cc:dd:ee:ff"]}"#.utf8)
+        XCTAssertEqual(StreamCodec.decodeHostWakeInfo(snakeCasePayload), ["AA:BB:CC:DD:EE:FF"])
+    }
+
+    func testWakeOnLANMagicPacketFormat() {
+        let packet = WakeOnLANService.buildMagicPacket(macAddress: "00:11:22:33:44:55")
+        XCTAssertEqual(packet?.count, 102)
+        XCTAssertEqual(packet?.prefix(6), Data(repeating: 0xFF, count: 6))
+        let expectedMAC = Data([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
+        for i in 0..<16 {
+            let start = 6 + i * 6
+            XCTAssertEqual(packet?[start..<(start + 6)], expectedMAC)
+        }
+        XCTAssertNil(WakeOnLANService.buildMagicPacket(macAddress: "00:00:00:00:00:00"))
+        XCTAssertNil(WakeOnLANService.buildMagicPacket(macAddress: "invalid"))
+    }
+}

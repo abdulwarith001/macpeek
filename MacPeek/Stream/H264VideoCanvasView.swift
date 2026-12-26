@@ -1,0 +1,373 @@
+import AVFoundation
+import CoreMedia
+import SwiftUI
+import UIKit
+
+/// Tracks remote cursor coordinates outside SwiftUI `@State` so moving the mouse
+/// at 60–120 Hz never triggers SwiftUI view body re-renders.
+@MainActor
+final class RemoteCursorController {
+    private(set) var point: CGPoint = .zero
+    private(set) var desktopSize: CGSize = .zero
+
+    func setDesktopSize(_ size: CGSize) {
+        let wasZero = desktopSize == .zero
+        desktopSize = size
+        if wasZero && size.width > 0 && size.height > 0 {
+            point = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+        } else {
+            point = clamp(point)
+        }
+    }
+
+    func moveTo(_ nextPoint: CGPoint) {
+        point = clamp(nextPoint)
+    }
+
+    func moveBy(dx: CGFloat, dy: CGFloat) -> CGPoint {
+        point = clamp(CGPoint(x: point.x + dx, y: point.y + dy))
+        return point
+    }
+
+    private func clamp(_ value: CGPoint) -> CGPoint {
+        guard desktopSize.width > 0, desktopSize.height > 0 else { return .zero }
+        return CGPoint(
+            x: min(max(0, value.x), desktopSize.width - 1),
+            y: min(max(0, value.y), desktopSize.height - 1)
+        )
+    }
+}
+
+/// Hardware-accelerated GPU video display controller backed by `AVSampleBufferDisplayLayer`.
+@MainActor
+final class H264DisplayController {
+    private weak var displayView: H264SurfaceView?
+    private var formatDescription: CMVideoFormatDescription?
+    private var waitingForKeyframe = true
+
+    func attach(_ view: H264SurfaceView) {
+        self.displayView = view
+    }
+
+    func reset() {
+        formatDescription = nil
+        waitingForKeyframe = true
+        displayView?.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+    }
+
+    func setParameterSets(sps: Data, pps: Data) {
+        let spsBytes = [UInt8](sps)
+        let ppsBytes = [UInt8](pps)
+        var newFormat: CMVideoFormatDescription?
+
+        let status = spsBytes.withUnsafeBufferPointer { spsBuf in
+            ppsBytes.withUnsafeBufferPointer { ppsBuf in
+                let ptrs: [UnsafePointer<UInt8>] = [spsBuf.baseAddress!, ppsBuf.baseAddress!]
+                let sizes: [Int] = [spsBuf.count, ppsBuf.count]
+                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 2,
+                    parameterSetPointers: ptrs,
+                    parameterSetSizes: sizes,
+                    nalUnitHeaderLength: 4,
+                    formatDescriptionOut: &newFormat
+                )
+            }
+        }
+
+        if status == noErr, let newFormat {
+            self.formatDescription = newFormat
+        }
+    }
+
+    func enqueueFrame(isKeyframe: Bool, ptsMicroseconds: UInt64, avccData: Data, onNeedsKeyframe: () -> Void) {
+        guard let formatDescription, let displayView else {
+            onNeedsKeyframe()
+            return
+        }
+
+        if waitingForKeyframe {
+            guard isKeyframe else {
+                onNeedsKeyframe()
+                return
+            }
+            waitingForKeyframe = false
+        }
+
+        let renderer = displayView.displayLayer.sampleBufferRenderer
+        if renderer.status == .failed {
+            renderer.flush()
+            waitingForKeyframe = true
+            onNeedsKeyframe()
+            return
+        }
+
+        let byteCount = avccData.count
+        guard byteCount > 0 else { return }
+
+        var blockBuffer: CMBlockBuffer?
+        let createStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard createStatus == kCMBlockBufferNoErr, let blockBuffer else { return }
+
+        let copyStatus = avccData.withUnsafeBytes { raw in
+            CMBlockBufferReplaceDataBytes(
+                with: raw.baseAddress!,
+                blockBuffer: blockBuffer,
+                offsetIntoDestination: 0,
+                dataLength: byteCount
+            )
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return }
+
+        let pts = CMTime(value: CMTimeValue(ptsMicroseconds), timescale: 1_000_000)
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+        var sampleSize = byteCount
+        var sampleBuffer: CMSampleBuffer?
+
+        let sampleStatus = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            formatDescription: formatDescription,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sampleBuffer
+        )
+
+        guard sampleStatus == noErr, let sampleBuffer else { return }
+
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
+        }
+
+        renderer.enqueue(sampleBuffer)
+    }
+}
+
+struct H264VideoCanvasView: UIViewRepresentable {
+    let desktopSize: CGSize
+    let resetZoomToken: Int
+    let displayController: H264DisplayController
+    let onDisplayScroll: (CGFloat, CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scrollView = AutoFitScrollView()
+        scrollView.backgroundColor = .black
+        scrollView.delegate = context.coordinator
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.bouncesZoom = true
+        scrollView.decelerationRate = .fast
+        scrollView.minimumZoomScale = 0.1
+        scrollView.maximumZoomScale = 5.0
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.onBoundsChanged = { [weak coordinator = context.coordinator] newSize in
+            coordinator?.handleBoundsChanged(newSize)
+        }
+
+        let surface = H264SurfaceView()
+        surface.isUserInteractionEnabled = true
+        scrollView.addSubview(surface)
+
+        displayController.attach(surface)
+        context.coordinator.scrollView = scrollView
+        context.coordinator.surfaceView = surface
+        context.coordinator.installGestures(on: scrollView)
+        context.coordinator.update(desktopSize: desktopSize, forceFit: true)
+        return scrollView
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.parent = self
+        let needsFit = context.coordinator.lastResetToken != resetZoomToken
+        context.coordinator.lastResetToken = resetZoomToken
+        context.coordinator.update(desktopSize: desktopSize, forceFit: needsFit)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+        var parent: H264VideoCanvasView
+        weak var scrollView: UIScrollView?
+        weak var surfaceView: H264SurfaceView?
+        var lastResetToken = 0
+
+        private var lastDesktopSize: CGSize = .zero
+        private var lastBoundsSize: CGSize = .zero
+        private var displayScrollPan: UIPanGestureRecognizer?
+
+        init(parent: H264VideoCanvasView) {
+            self.parent = parent
+        }
+
+        func installGestures(on scrollView: UIScrollView) {
+            let doubleTapZoom = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTapZoom(_:)))
+            doubleTapZoom.numberOfTapsRequired = 2
+            scrollView.addGestureRecognizer(doubleTapZoom)
+
+            // 1-finger drag right on the display scrolls smoothly when at fit scale.
+            // Once zoomed in, this gesture steps aside so normal 1-finger panning works.
+            let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleDisplayScroll(_:)))
+            scrollPan.minimumNumberOfTouches = 1
+            scrollPan.maximumNumberOfTouches = 1
+            scrollPan.delegate = self
+            scrollView.addGestureRecognizer(scrollPan)
+            scrollView.panGestureRecognizer.require(toFail: scrollPan)
+            self.displayScrollPan = scrollPan
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === displayScrollPan, let scrollView {
+                return scrollView.zoomScale <= scrollView.minimumZoomScale * 1.05
+            }
+            return true
+        }
+
+        @objc private func handleDisplayScroll(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view, gesture.state == .changed else { return }
+            let delta = gesture.translation(in: view)
+            gesture.setTranslation(.zero, in: view)
+            let speed = hypot(delta.x, delta.y)
+            let scrollGain = min(7.0, 2.6 + speed * 0.22)
+            parent.onDisplayScroll(delta.x * scrollGain, delta.y * scrollGain)
+        }
+
+        func update(desktopSize: CGSize, forceFit: Bool) {
+            guard let scrollView, let surfaceView else { return }
+            let currentBounds = scrollView.bounds.size
+            let boundsChanged = currentBounds != lastBoundsSize && currentBounds.width > 0 && currentBounds.height > 0
+            let sizeChanged = desktopSize != lastDesktopSize && desktopSize.width > 0 && desktopSize.height > 0
+
+            if sizeChanged {
+                lastDesktopSize = desktopSize
+                lastBoundsSize = currentBounds
+                surfaceView.frame = CGRect(origin: .zero, size: desktopSize)
+                scrollView.contentSize = desktopSize
+                fitToBounds(scrollView: scrollView, desktopSize: desktopSize)
+            } else if (forceFit || boundsChanged) && desktopSize.width > 0 && desktopSize.height > 0 {
+                lastBoundsSize = currentBounds
+                fitToBounds(scrollView: scrollView, desktopSize: desktopSize)
+            }
+
+            centerContent(in: scrollView)
+        }
+
+        func handleBoundsChanged(_ newSize: CGSize) {
+            guard let scrollView,
+                  newSize.width > 0, newSize.height > 0,
+                  parent.desktopSize.width > 0, parent.desktopSize.height > 0 else {
+                return
+            }
+
+            let wasAtFit = scrollView.zoomScale <= scrollView.minimumZoomScale * 1.08
+            let grew = newSize.height > lastBoundsSize.height + 1 || newSize.width > lastBoundsSize.width + 1
+            lastBoundsSize = newSize
+
+            if wasAtFit || grew {
+                fitToBounds(scrollView: scrollView, desktopSize: parent.desktopSize)
+            } else {
+                // Keep zoomed content properly bounded and centered while keyboard opens/closes.
+                let minScale = min(newSize.width / parent.desktopSize.width, newSize.height / parent.desktopSize.height)
+                scrollView.minimumZoomScale = minScale
+                if scrollView.zoomScale < minScale {
+                    scrollView.zoomScale = minScale
+                }
+                centerContent(in: scrollView)
+            }
+        }
+
+        private func fitToBounds(scrollView: UIScrollView, desktopSize: CGSize) {
+            let bounds = scrollView.bounds.size
+            guard bounds.width > 0, bounds.height > 0, desktopSize.width > 0, desktopSize.height > 0 else { return }
+            let minScale = min(bounds.width / desktopSize.width, bounds.height / desktopSize.height)
+            scrollView.minimumZoomScale = minScale
+            scrollView.maximumZoomScale = max(minScale * 6.0, 2.5)
+            scrollView.zoomScale = minScale
+            centerContent(in: scrollView)
+        }
+
+        private func centerContent(in scrollView: UIScrollView) {
+            guard let surfaceView else { return }
+            let offsetX = max(0, (scrollView.bounds.width - surfaceView.frame.width) * 0.5)
+            let offsetY = max(0, (scrollView.bounds.height - surfaceView.frame.height) * 0.5)
+            scrollView.contentInset = UIEdgeInsets(top: offsetY, left: offsetX, bottom: offsetY, right: offsetX)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            surfaceView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerContent(in: scrollView)
+        }
+
+        @objc private func handleDoubleTapZoom(_ gesture: UITapGestureRecognizer) {
+            guard let scrollView, let surfaceView else { return }
+            if scrollView.zoomScale > scrollView.minimumZoomScale * 1.15 {
+                scrollView.setZoomScale(scrollView.minimumZoomScale, animated: true)
+            } else {
+                let targetScale = min(scrollView.maximumZoomScale, scrollView.minimumZoomScale * 2.4)
+                let point = gesture.location(in: surfaceView)
+                let w = scrollView.bounds.width / targetScale
+                let h = scrollView.bounds.height / targetScale
+                scrollView.zoom(to: CGRect(x: point.x - w * 0.5, y: point.y - h * 0.5, width: w, height: h), animated: true)
+            }
+        }
+    }
+}
+
+final class AutoFitScrollView: UIScrollView {
+    var onBoundsChanged: ((CGSize) -> Void)?
+    private var previousBoundsSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let current = bounds.size
+        if abs(current.width - previousBoundsSize.width) > 0.5 || abs(current.height - previousBoundsSize.height) > 0.5 {
+            previousBoundsSize = current
+            onBoundsChanged?(current)
+        }
+    }
+}
+
+final class H264SurfaceView: UIView {
+    override class var layerClass: AnyClass {
+        AVSampleBufferDisplayLayer.self
+    }
+
+    var displayLayer: AVSampleBufferDisplayLayer {
+        layer as! AVSampleBufferDisplayLayer
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = UIColor.black.cgColor
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}

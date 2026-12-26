@@ -1,0 +1,856 @@
+import CoreGraphics
+import Darwin
+import Foundation
+import IOKit
+import IOKit.network
+import IOKit.pwr_mgt
+import Network
+import Observation
+import Security
+
+struct PairedDeviceRecord: Identifiable, Codable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let key: Data
+    let pairedAt: Date
+
+    var credential: PairedCredential {
+        PairedCredential(deviceID: id, key: key)
+    }
+}
+
+@MainActor
+@Observable
+final class HostServer {
+    private static let keepAwakeDefaultsKey = "com.macpeek.host.keepAwake.v1"
+    private static let maxFailedAttempts = 5
+
+    private(set) var isListening = false
+    private(set) var connectedDeviceID: String?
+    private(set) var connectedClientName: String?
+    private(set) var streamResolution: String?
+    private(set) var statusMessage = "Starting…"
+    private(set) var lastError: String?
+    private(set) var pairingPIN: String = ""
+    private(set) var pairingPINExpiresAt: Date = Date().addingTimeInterval(StreamConstants.pairingPINLifetimeSeconds)
+    private(set) var pairedDevices: [PairedDeviceRecord] = []
+    private(set) var failedAuthAttempts: Int = 0
+    private(set) var lockoutUntil: Date?
+    private(set) var keepMacAwake: Bool = false
+
+    private(set) var hasScreenRecording = InputInjector.hasScreenRecordingPermission
+    private(set) var hasAccessibility = InputInjector.hasAccessibilityPermission
+
+    @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var listenerGeneration: UInt64 = 0
+    @ObservationIgnored private var activeConnection: NWConnection?
+    @ObservationIgnored private var activeReceiveTask: Task<Void, Never>?
+    @ObservationIgnored private var activeStreamer: ScreenStreamer?
+    @ObservationIgnored private var heldDragButton: StreamMouseButton?
+    @ObservationIgnored private var sleepAssertionID: IOPMAssertionID = 0
+    @ObservationIgnored private var hasSleepAssertion = false
+    @ObservationIgnored private var pinRotationTask: Task<Void, Never>?
+
+    private let networkQueue = DispatchQueue(label: "com.macpeek.host.network", qos: .userInteractive)
+
+    init() {
+        pairedDevices = PairedDevicesKeychain.load()
+        pairingPIN = Self.generateSecureSixDigitPIN()
+        pairingPINExpiresAt = Date().addingTimeInterval(StreamConstants.pairingPINLifetimeSeconds)
+        keepMacAwake = UserDefaults.standard.bool(forKey: Self.keepAwakeDefaultsKey)
+        if keepMacAwake {
+            updateSleepAssertion(enabled: true)
+        }
+        refreshPermissions()
+    }
+
+    var isLockedOut: Bool {
+        if let lockoutUntil, lockoutUntil > Date() {
+            return true
+        }
+        return false
+    }
+
+    func refreshPermissions() {
+        hasScreenRecording = InputInjector.hasScreenRecordingPermission
+        hasAccessibility = InputInjector.hasAccessibilityPermission
+    }
+
+    func setKeepMacAwake(_ enabled: Bool) {
+        keepMacAwake = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.keepAwakeDefaultsKey)
+        updateSleepAssertion(enabled: enabled)
+    }
+
+    func rotatePIN(resetLockout: Bool = false) {
+        pairingPIN = Self.generateSecureSixDigitPIN()
+        pairingPINExpiresAt = Date().addingTimeInterval(StreamConstants.pairingPINLifetimeSeconds)
+        if resetLockout {
+            failedAuthAttempts = 0
+            lockoutUntil = nil
+        }
+        // Keep any active session alive while updating the listener's accepted PSK list.
+        if isListening {
+            restartListenerKeepingActiveSession()
+        }
+        scheduleNextPINRotation()
+    }
+
+    func revokeDevice(_ device: PairedDeviceRecord) {
+        pairedDevices.removeAll(where: { $0.id == device.id })
+        PairedDevicesKeychain.save(pairedDevices)
+
+        if connectedDeviceID == device.id {
+            disconnectActiveClient()
+        }
+        if isListening {
+            restartListenerKeepingActiveSession()
+        }
+    }
+
+    func start() {
+        stopListenerOnly()
+        refreshPermissions()
+        restartListenerKeepingActiveSession()
+        scheduleNextPINRotation()
+    }
+
+    func stop() {
+        pinRotationTask?.cancel()
+        pinRotationTask = nil
+        disconnectActiveClient()
+        stopListenerOnly()
+        updateSleepAssertion(enabled: false)
+    }
+
+    private func scheduleNextPINRotation() {
+        pinRotationTask?.cancel()
+        pinRotationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(StreamConstants.pairingPINLifetimeSeconds))
+            guard let self, !Task.isCancelled else { return }
+            self.rotatePIN()
+        }
+    }
+
+    private func restartListenerKeepingActiveSession() {
+        listenerGeneration &+= 1
+        let targetGeneration = listenerGeneration
+        let oldListener = listener
+        listener = nil
+        isListening = false
+
+        let launchReplacement: @MainActor () -> Void = { [weak self] in
+            guard let self, self.listenerGeneration == targetGeneration else { return }
+            self.startNewListener(generation: targetGeneration)
+        }
+
+        if let oldListener {
+            let once = ListenerCancelGate(launchReplacement)
+            oldListener.stateUpdateHandler = { state in
+                if case .cancelled = state {
+                    once.fire()
+                }
+            }
+            oldListener.cancel()
+            // Safety fallback in case the old listener takes slightly longer to tear down.
+            networkQueue.asyncAfter(deadline: .now() + 0.4) {
+                once.fire()
+            }
+        } else {
+            launchReplacement()
+        }
+    }
+
+    private func startNewListener(generation: UInt64) {
+        do {
+            let credentials = pairedDevices.map(\.credential)
+            let params = StreamTLS.makeServerParameters(
+                pairingPIN: pairingPIN,
+                pairedDevices: credentials
+            )
+            let port = NWEndpoint.Port(rawValue: StreamConstants.defaultPort) ?? .any
+            let nwListener = try NWListener(using: params, on: port)
+            let hostName = Host.current().localizedName ?? "Mac"
+            nwListener.service = NWListener.Service(name: hostName, type: StreamConstants.bonjourServiceType)
+
+            nwListener.stateUpdateHandler = { [weak self] newState in
+                Task { @MainActor [weak self] in
+                    guard let self, self.listenerGeneration == generation else { return }
+                    switch newState {
+                    case .ready:
+                        self.isListening = true
+                        self.lastError = nil
+                        if self.connectedClientName == nil && !self.isLockedOut {
+                            self.statusMessage = "Waiting for iPhone on Wi-Fi…"
+                        }
+                    case .failed(let error):
+                        self.isListening = false
+                        self.lastError = error.localizedDescription
+                        self.statusMessage = "Listener failed"
+                    case .cancelled:
+                        self.isListening = false
+                        if self.connectedClientName == nil {
+                            self.statusMessage = "Stopped"
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+
+            nwListener.newConnectionHandler = { [weak self] connection in
+                Task { @MainActor [weak self] in
+                    guard let self, self.listenerGeneration == generation else {
+                        connection.cancel()
+                        return
+                    }
+                    self.handleIncomingConnection(connection)
+                }
+            }
+
+            self.listener = nwListener
+            nwListener.start(queue: networkQueue)
+        } catch {
+            lastError = error.localizedDescription
+            statusMessage = "Unable to start server"
+        }
+    }
+
+    private func stopListenerOnly() {
+        listenerGeneration &+= 1
+        listener?.cancel()
+        listener = nil
+        isListening = false
+    }
+
+    /// Validates TLS-PSK + lockout + pairing PIN / 256-bit device key *before* replacing any active session.
+    private func handleIncomingConnection(_ connection: NWConnection) {
+        if let lockoutUntil, lockoutUntil > Date() {
+            let remaining = max(1, Int(lockoutUntil.timeIntervalSinceNow.rounded(.up)))
+            statusMessage = "Locked out (\(remaining)s) after failed attempts"
+            connection.cancel()
+            return
+        }
+
+        let currentPIN = pairingPIN
+        let currentPINExpiry = pairingPINExpiresAt
+        let currentDevices = pairedDevices
+        let hostName = Host.current().localizedName ?? "Mac"
+        let clientQueue = DispatchQueue(label: "com.macpeek.host.client", qos: .userInteractive)
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let reader = FramedPacketReader(connection: connection)
+            connection.start(queue: clientQueue)
+
+            do {
+                try await Self.waitForReady(connection: connection, queue: clientQueue, timeoutSeconds: 6.0)
+
+                let (typeByte, payload) = try await reader.readPacket()
+                let authenticatedDeviceID: String
+                let authenticatedDeviceName: String
+
+                if typeByte == StreamMessageType.pairRequest.rawValue {
+                    guard let request = StreamCodec.decodePairRequest(payload),
+                          Date() <= currentPINExpiry,
+                          Self.constantTimeEquals(request.pin, currentPIN) else {
+                        Self.send(
+                            StreamCodec.encodeAuthResult(ok: false, message: "Invalid or expired 6-digit PIN."),
+                            on: connection
+                        )
+                        connection.cancel()
+                        await self?.recordAuthFailure(context: "Invalid pairing PIN")
+                        return
+                    }
+
+                    // Mint a unique 256-bit random Device Key for all future reconnects.
+                    let newRecord = PairedDeviceRecord(
+                        id: UUID().uuidString,
+                        name: request.deviceName,
+                        key: StreamTLS.generateDeviceKey(),
+                        pairedAt: Date()
+                    )
+                    await self?.registerPairedDevice(newRecord)
+                    Self.send(StreamCodec.encodePairApproved(newRecord.credential), on: connection)
+                    // Client immediately reconnects using its new 256-bit key.
+                    return
+                } else if typeByte == StreamMessageType.auth.rawValue {
+                    let deviceID = String(decoding: payload, as: UTF8.self)
+                    guard let matched = currentDevices.first(where: { Self.constantTimeEquals($0.id, deviceID) }) else {
+                        Self.send(
+                            StreamCodec.encodeAuthResult(ok: false, message: "Device is no longer paired. Enter the current 6-digit PIN."),
+                            on: connection
+                        )
+                        connection.cancel()
+                        await self?.recordAuthFailure(context: "Unrecognized device key")
+                        return
+                    }
+                    await self?.recordAuthSuccess()
+                    Self.send(StreamCodec.encodeAuthResult(ok: true), on: connection)
+                    authenticatedDeviceID = matched.id
+                    authenticatedDeviceName = matched.name
+                } else {
+                    Self.send(StreamCodec.encodeAuthResult(ok: false, message: "Expected pairing or auth packet."), on: connection)
+                    connection.cancel()
+                    return
+                }
+
+                // Always share Wake-on-LAN MAC addresses immediately after auth, even if display wake or capture fails.
+                let wakeMACs = Self.collectWakeMACAddresses()
+                if !wakeMACs.isEmpty {
+                    Self.send(StreamCodec.encodeHostWakeInfo(macAddresses: wakeMACs), on: connection)
+                }
+
+                // Wake the Mac's display if it is asleep (e.g. Dark Wake / display sleep) before starting capture.
+                let displayWakeAssertion = await Self.wakeDisplayIfAsleep()
+                defer {
+                    if displayWakeAssertion != 0 {
+                        IOPMAssertionRelease(displayWakeAssertion)
+                    }
+                }
+
+                guard InputInjector.hasScreenRecordingPermission else {
+                    let msg = "Grant Screen Recording permission to MacPeekHost in System Settings → Privacy & Security."
+                    Self.send(StreamCodec.encodeError(msg), on: connection)
+                    await MainActor.run { [weak self] in
+                        self?.refreshPermissions()
+                        self?.lastError = msg
+                        self?.statusMessage = "Needs Screen Recording permission"
+                    }
+                    connection.cancel()
+                    return
+                }
+
+                let streamer = ScreenStreamer(
+                    onConfig: { sps, pps in
+                        Self.send(StreamCodec.encodeVideoConfig(sps: sps, pps: pps), on: connection)
+                    },
+                    onFrame: { isKeyframe, ptsUS, avccData in
+                        Self.send(
+                            StreamCodec.encodeVideoFrame(isKeyframe: isKeyframe, ptsMicroseconds: ptsUS, avccData: avccData),
+                            on: connection
+                        )
+                    },
+                    onError: { [weak self] errMsg in
+                        Self.send(StreamCodec.encodeError(errMsg), on: connection)
+                        Task { @MainActor [weak self] in
+                            guard let self, self.activeConnection === connection else { return }
+                            self.lastError = errMsg
+                            self.disconnectActiveClient()
+                        }
+                    }
+                )
+
+                let dims: (width: Int, height: Int)
+                do {
+                    dims = try await Self.startCaptureWithTimeout(streamer: streamer, maxWidth: 1920, timeoutSeconds: 10)
+                } catch {
+                    let msg = "Could not start screen capture: \(error.localizedDescription)"
+                    Self.send(StreamCodec.encodeError(msg), on: connection)
+                    await MainActor.run { [weak self] in
+                        self?.lastError = msg
+                        self?.statusMessage = "Capture failed after wake"
+                    }
+                    connection.cancel()
+                    return
+                }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.disconnectActiveClient()
+                    self.activeConnection = connection
+                    self.activeStreamer = streamer
+                    self.connectedDeviceID = authenticatedDeviceID
+                    self.connectedClientName = authenticatedDeviceName
+                    self.streamResolution = "\(dims.width)×\(dims.height) • 60 fps"
+                    self.statusMessage = "Streaming to \(authenticatedDeviceName)"
+                    self.lastError = nil
+                }
+
+                Self.send(StreamCodec.encodeStreamInfo(width: dims.width, height: dims.height, hostName: hostName), on: connection)
+
+                while !Task.isCancelled {
+                    let (msgRaw, body) = try await reader.readPacket()
+                    guard let msgType = StreamMessageType(rawValue: msgRaw) else { continue }
+                    await self?.handleClientMessage(type: msgType, payload: body, streamer: streamer)
+                }
+            } catch is CancellationError {
+                // Normal disconnect
+            } catch let error as NWError {
+                if case .tls = error {
+                    await self?.recordAuthFailure(context: "Rejected invalid PIN or revoked key")
+                }
+                await MainActor.run { [weak self] in
+                    guard let self, self.activeConnection === connection else { return }
+                    self.disconnectActiveClient()
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.activeConnection === connection else { return }
+                    self.disconnectActiveClient()
+                }
+            }
+        }
+    }
+
+    private func registerPairedDevice(_ record: PairedDeviceRecord) {
+        pairedDevices.append(record)
+        PairedDevicesKeychain.save(pairedDevices)
+        failedAuthAttempts = 0
+        lockoutUntil = nil
+        // Immediately rotate the 6-digit PIN so it cannot be reused, and reload listener PSKs.
+        rotatePIN()
+    }
+
+    private func recordAuthFailure(context: String) {
+        failedAuthAttempts += 1
+        if failedAuthAttempts >= Self.maxFailedAttempts {
+            let over = failedAuthAttempts - Self.maxFailedAttempts
+            let duration: TimeInterval = min(300, 30 * pow(2.0, Double(over)))
+            lockoutUntil = Date().addingTimeInterval(duration)
+            statusMessage = "Locked out for \(Int(duration))s (\(failedAuthAttempts) failed attempts)"
+            lastError = "Blocked repeated failed attempts from Wi-Fi."
+        } else {
+            let left = Self.maxFailedAttempts - failedAuthAttempts
+            statusMessage = "\(context) (\(left) tries before lockout)"
+        }
+    }
+
+    private func recordAuthSuccess() {
+        failedAuthAttempts = 0
+        lockoutUntil = nil
+    }
+
+    /// Declares local user activity to wake the display when macOS accepts a connection during sleep / Dark Wake.
+    /// Does not bypass the macOS lock screen password.
+    nonisolated private static func wakeDisplayIfAsleep() async -> IOPMAssertionID {
+        let mainDisplay = CGMainDisplayID()
+        guard CGDisplayIsAsleep(mainDisplay) != 0 else {
+            return 0
+        }
+
+        var assertionID: IOPMAssertionID = 0
+        let status = IOPMAssertionDeclareUserActivity(
+            "MacPeek remote connection" as CFString,
+            kIOPMUserActiveLocal,
+            &assertionID
+        )
+
+        // Wait briefly for WindowServer to bring the display back online before starting ScreenCaptureKit.
+        for _ in 0..<12 {
+            try? await Task.sleep(for: .milliseconds(250))
+            if CGDisplayIsAsleep(mainDisplay) == 0 {
+                // Give WindowServer one extra beat to publish the active display surface.
+                try? await Task.sleep(for: .milliseconds(250))
+                break
+            }
+        }
+        return status == kIOReturnSuccess ? assertionID : 0
+    }
+
+    nonisolated private static func startCaptureWithTimeout(
+        streamer: ScreenStreamer,
+        maxWidth: Int,
+        timeoutSeconds: Double
+    ) async throws -> (width: Int, height: Int) {
+        try await withThrowingTaskGroup(of: (width: Int, height: Int).self) { group in
+            group.addTask {
+                try await streamer.start(maxWidth: maxWidth)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeoutSeconds))
+                throw NSError(
+                    domain: "MacPeekHost.ScreenStreamer",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for the Mac display to wake."]
+                )
+            }
+            guard let result = try await group.next() else {
+                throw CancellationError()
+            }
+            group.cancelAll()
+            return result
+        }
+    }
+
+    /// Collects active `en*` link-layer MAC addresses (including permanent hardware MACs from IOKit
+    /// so Wake-on-LAN still has the right target when macOS Private Wi-Fi Address is enabled).
+    nonisolated private static func collectWakeMACAddresses() -> [String] {
+        var candidates: [String] = []
+
+        var ifaddrPointer: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifaddrPointer) == 0, let first = ifaddrPointer {
+            defer { freeifaddrs(ifaddrPointer) }
+            var current: UnsafeMutablePointer<ifaddrs>? = first
+            while let ptr = current {
+                let addr = ptr.pointee
+                defer { current = addr.ifa_next }
+
+                guard let namePtr = addr.ifa_name,
+                      let sockAddr = addr.ifa_addr,
+                      sockAddr.pointee.sa_family == UInt8(AF_LINK) else {
+                    continue
+                }
+                let name = String(cString: namePtr)
+                guard name.hasPrefix("en") else { continue }
+
+                let sdl = sockAddr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { $0.pointee }
+                let length = Int(sdl.sdl_alen)
+                guard length == 6,
+                      let dataOffset = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) else {
+                    continue
+                }
+
+                let startOffset = dataOffset + Int(sdl.sdl_nlen)
+                let endOffset = startOffset + length
+                guard endOffset <= Int(sdl.sdl_len) else { continue }
+
+                let rawPtr = UnsafeRawPointer(sockAddr).assumingMemoryBound(to: UInt8.self)
+                let bytes = Array(UnsafeBufferPointer(start: rawPtr.advanced(by: startOffset), count: length))
+                if let formatted = StreamCodec.formatMACAddress(bytes) {
+                    candidates.append(formatted)
+                }
+            }
+        }
+
+        // Also include permanent hardware MAC addresses from IOKit (e.g. Wi-Fi when Private Address is on).
+        var iterator: io_iterator_t = 0
+        if let matching = IOServiceMatching(kIOEthernetInterfaceClass),
+           IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS {
+            defer { IOObjectRelease(iterator) }
+            var service = IOIteratorNext(iterator)
+            while service != 0 {
+                defer {
+                    IOObjectRelease(service)
+                    service = IOIteratorNext(iterator)
+                }
+                var parent: io_object_t = 0
+                guard IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent) == KERN_SUCCESS else {
+                    continue
+                }
+                defer { IOObjectRelease(parent) }
+                if let macData = IORegistryEntryCreateCFProperty(
+                    parent,
+                    kIOMACAddress as CFString,
+                    kCFAllocatorDefault,
+                    0
+                )?.takeRetainedValue() as? Data, macData.count == 6,
+                   let formatted = StreamCodec.formatMACAddress(Array(macData)) {
+                    candidates.append(formatted)
+                }
+            }
+        }
+
+        return StreamCodec.normalizedUniqueMACAddresses(candidates)
+    }
+
+    private func handleClientMessage(type: StreamMessageType, payload: Data, streamer: ScreenStreamer) {
+        switch type {
+        case .requestKeyframe:
+            streamer.requestKeyframe()
+
+        case .pointerMove:
+            guard payload.count == 8 else { return }
+            let x = StreamCodec.readFloat32BE(payload, at: 0)
+            let y = StreamCodec.readFloat32BE(payload, at: 4)
+            InputInjector.moveMouse(xNorm: x, yNorm: y, draggingButton: heldDragButton)
+
+        case .pointerButton:
+            guard payload.count == 10,
+                  let button = StreamMouseButton(rawValue: payload[payload.startIndex]) else { return }
+            let down = payload[payload.startIndex + 1] != 0
+            let x = StreamCodec.readFloat32BE(payload, at: 2)
+            let y = StreamCodec.readFloat32BE(payload, at: 6)
+            heldDragButton = down ? button : nil
+            InputInjector.mouseButton(button: button, down: down, xNorm: x, yNorm: y)
+
+        case .pointerClick:
+            guard payload.count == 10,
+                  let button = StreamMouseButton(rawValue: payload[payload.startIndex]) else { return }
+            let count = Int(payload[payload.startIndex + 1])
+            let x = StreamCodec.readFloat32BE(payload, at: 2)
+            let y = StreamCodec.readFloat32BE(payload, at: 6)
+            InputInjector.click(button: button, count: count, xNorm: x, yNorm: y)
+
+        case .scrollPixel:
+            guard payload.count == 16 else { return }
+            let dx = StreamCodec.readFloat32BE(payload, at: 0)
+            let dy = StreamCodec.readFloat32BE(payload, at: 4)
+            let x = StreamCodec.readFloat32BE(payload, at: 8)
+            let y = StreamCodec.readFloat32BE(payload, at: 12)
+            InputInjector.scrollPixel(dx: dx, dy: dy, xNorm: x, yNorm: y)
+
+        case .keyEvent:
+            guard payload.count == 5 else { return }
+            let keysym = StreamCodec.readUInt32BE(payload, at: 0)
+            let down = payload[payload.startIndex + 4] != 0
+            InputInjector.keyEvent(keysym: keysym, down: down)
+
+        case .clipboardText:
+            guard payload.count >= 1 else { return }
+            let pasteAfter = payload[payload.startIndex] != 0
+            let text = String(decoding: payload.dropFirst(), as: UTF8.self)
+            InputInjector.pasteClipboard(text, pasteAfter: pasteAfter)
+
+        default:
+            break
+        }
+    }
+
+    private func disconnectActiveClient() {
+        heldDragButton = nil
+        activeReceiveTask?.cancel()
+        activeReceiveTask = nil
+        activeConnection?.cancel()
+        activeConnection = nil
+
+        let streamer = activeStreamer
+        activeStreamer = nil
+        if let streamer {
+            Task {
+                await streamer.stop()
+            }
+        }
+
+        connectedDeviceID = nil
+        connectedClientName = nil
+        streamResolution = nil
+        if isListening && !isLockedOut {
+            statusMessage = "Waiting for iPhone on Wi-Fi…"
+        }
+    }
+
+    private func updateSleepAssertion(enabled: Bool) {
+        if enabled {
+            guard !hasSleepAssertion else { return }
+            var id: IOPMAssertionID = 0
+            let result = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "MacPeek Host keeping Mac awake for remote access" as CFString,
+                &id
+            )
+            if result == kIOReturnSuccess {
+                sleepAssertionID = id
+                hasSleepAssertion = true
+            }
+        } else if hasSleepAssertion {
+            IOPMAssertionRelease(sleepAssertionID)
+            sleepAssertionID = 0
+            hasSleepAssertion = false
+        }
+    }
+
+    private nonisolated static func send(_ data: Data, on connection: NWConnection) {
+        connection.send(content: data, completion: .contentProcessed { _ in })
+    }
+
+    private nonisolated static func waitForReady(
+        connection: NWConnection,
+        queue: DispatchQueue,
+        timeoutSeconds: TimeInterval
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            final class Gate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                private let continuation: CheckedContinuation<Void, Error>
+                private var timeoutWork: DispatchWorkItem?
+                init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
+                func setTimeoutWork(_ work: DispatchWorkItem) {
+                    lock.lock()
+                    if done {
+                        lock.unlock()
+                        work.cancel()
+                        return
+                    }
+                    timeoutWork = work
+                    lock.unlock()
+                }
+                @discardableResult
+                func resume(_ result: Result<Void, Error>) -> Bool {
+                    lock.lock()
+                    guard !done else { lock.unlock(); return false }
+                    done = true
+                    let work = timeoutWork
+                    timeoutWork = nil
+                    lock.unlock()
+                    work?.cancel()
+                    continuation.resume(with: result)
+                    return true
+                }
+            }
+            let gate = Gate(continuation)
+            let timeoutWork = DispatchWorkItem {
+                if gate.resume(.failure(CancellationError())) {
+                    connection.cancel()
+                }
+            }
+            gate.setTimeoutWork(timeoutWork)
+            queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutWork)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    gate.resume(.success(()))
+                case .waiting(let err):
+                    if case .tls = err {
+                        if gate.resume(.failure(err)) {
+                            connection.cancel()
+                        }
+                    }
+                case .failed(let err):
+                    gate.resume(.failure(err))
+                case .cancelled:
+                    gate.resume(.failure(CancellationError()))
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private nonisolated static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let lhs = Array(a.utf8)
+        let rhs = Array(b.utf8)
+        guard lhs.count == rhs.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<lhs.count {
+            diff |= lhs[i] ^ rhs[i]
+        }
+        return diff == 0
+    }
+
+    private static func generateSecureSixDigitPIN() -> String {
+        var value: UInt32 = 0
+        let status = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt32>.size, &value)
+        if status == errSecSuccess {
+            return String(format: "%06d", value % 1_000_000)
+        }
+        return String(format: "%06d", Int.random(in: 0...999_999))
+    }
+}
+
+private final class ListenerCancelGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+    private let action: @MainActor () -> Void
+
+    init(_ action: @escaping @MainActor () -> Void) {
+        self.action = action
+    }
+
+    func fire() {
+        lock.lock()
+        guard !fired else { lock.unlock(); return }
+        fired = true
+        lock.unlock()
+        Task { @MainActor in
+            action()
+        }
+    }
+}
+
+private enum PairedDevicesKeychain {
+    private static let service = "com.macpeek.host.pairedDevices"
+    private static let account = "devices.v1"
+
+    static func save(_ devices: [PairedDeviceRecord]) {
+        guard let data = try? JSONEncoder().encode(devices) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    static func load() -> [PairedDeviceRecord] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let data = item as? Data,
+              let decoded = try? JSONDecoder().decode([PairedDeviceRecord].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+}
+
+private final class FramedPacketReader: @unchecked Sendable {
+    private let connection: NWConnection
+    private var buffer = Data()
+    private var cursor = 0
+
+    init(connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func readPacket() async throws -> (UInt8, Data) {
+        let header = try await readExact(StreamConstants.headerSize)
+        let typeByte = header[header.startIndex]
+        let length = Int(StreamCodec.readUInt32BE(header, at: 1))
+        guard length >= 0, length <= StreamConstants.maxPayloadSize else {
+            throw NSError(
+                domain: "MacPeekHost.FramedPacketReader",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid packet length: \(length)"]
+            )
+        }
+        let payload = length > 0 ? try await readExact(length) : Data()
+        return (typeByte, payload)
+    }
+
+    private func readExact(_ count: Int) async throws -> Data {
+        while buffer.count - cursor < count {
+            let chunk = try await receiveChunk()
+            if cursor >= buffer.count {
+                buffer.removeAll(keepingCapacity: true)
+                cursor = 0
+            } else if cursor > 65_536 && cursor > buffer.count / 2 {
+                buffer.removeFirst(cursor)
+                cursor = 0
+            }
+            buffer.append(chunk)
+        }
+        let start = buffer.startIndex + cursor
+        let slice = Data(buffer[start..<(start + count)])
+        cursor += count
+        if cursor >= buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            cursor = 0
+        }
+        return slice
+    }
+
+    private func receiveChunk() async throws -> Data {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let data, !data.isEmpty {
+                    continuation.resume(returning: data)
+                } else if isComplete {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        }
+    }
+}

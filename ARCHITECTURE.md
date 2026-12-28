@@ -56,7 +56,7 @@ MacPeek.xcodeproj
 ### MacPeek (Mac ↔ iPhone)
 - **Discovery:** Bonjour `_macpeek._tcp.`
 - **Transport:** TCP port `5910` wrapped in `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2, Perfect Forward Secrecy).
-- **Pairing:** Rotating 6-digit PIN (120s TTL, rotated immediately after use, 5-attempt exponential lockout) exchanged for a random 256-bit device key stored in Keychain on both devices.
+- **Pairing:** On-demand QR code (`macpeek://pair?...` carrying a 128-bit base64url token, 120s TTL, pairing disabled while hidden, rotated immediately after use, 5-attempt exponential lockout) exchanged for a random 256-bit device key stored in Keychain on both devices.
 - **Framing:** 5-byte header (`1-byte message type` + `4-byte big-endian payload length`). Protocol version `1`.
 - **Automatic Display Wake:** After auth, `MacPeekHost` checks `CGDisplayIsAsleep(CGMainDisplayID())` and calls `IOPMAssertionDeclareUserActivity(..., kIOPMUserActiveLocal, ...)` before starting `ScreenCaptureKit`, with a 10-second capture timeout so clients never hang indefinitely.
 - **Wake-on-LAN Info (`hostWakeInfo = 106`):** Sent immediately after auth with active `en*` link-layer MACs (`getifaddrs`) and permanent hardware MACs (`IOKit`) to handle macOS Private Wi-Fi Address.

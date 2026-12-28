@@ -27,6 +27,8 @@
 		<string>_macpeek._tcp</string>
 		<string>_eshareserver._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>MacPeek uses your camera to scan the pairing QR code shown by MacPeek Host on your Mac.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>MacPeek uses Face ID to lock access to your Mac and TV controls.</string>
 	<key>NSLocalNetworkUsageDescription</key>

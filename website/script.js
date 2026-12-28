@@ -824,7 +824,7 @@ const bpData = {
     specs: [
       ['Cipher', 'ECDHE-PSK · ChaCha20'],
       ['Port', 'TCP 5910'],
-      ['Pairing', '6-digit PIN · 120s TTL · 5 tries'],
+      ['Pairing', 'QR token (128-bit) · 120s TTL · 5 tries'],
       ['Remote', 'Tailscale (100.x.y.z:5910)']
     ]
   },

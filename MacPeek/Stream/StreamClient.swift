@@ -4,7 +4,7 @@ import Network
 import Observation
 
 /// Low-latency hardware H.264 stream client connecting to `MacPeek Host` (`_macpeek._tcp.`).
-/// Uses a rotating 6-digit PIN once to exchange a permanent 256-bit device key stored in Keychain.
+/// Uses a rotating QR code once to exchange a permanent 256-bit device key stored in Keychain.
 @MainActor
 @Observable
 final class StreamClient {
@@ -83,7 +83,7 @@ final class StreamClient {
                             let reason = String(decoding: payload.dropFirst(), as: UTF8.self)
                             await MainActor.run { [weak self] in
                                 self?.state = .failed(
-                                    message: reason.isEmpty ? "Authentication failed. Enter the current 6-digit PIN." : reason,
+                                    message: reason.isEmpty ? "Authentication failed. Scan the current QR code in MacPeek Host." : reason,
                                     needsPIN: true
                                 )
                             }
@@ -170,9 +170,9 @@ final class StreamClient {
                         let promptMessage: String
                         switch authMode {
                         case .pairing:
-                            promptMessage = "Invalid or expired 6-digit PIN. Check the code in your Mac's menu bar."
+                            promptMessage = "Invalid or expired QR code. Scan the current code in your Mac's menu bar."
                         case .device:
-                            promptMessage = "This iPhone was unpaired or revoked from your Mac. Enter the current 6-digit PIN to pair again."
+                            promptMessage = "This iPhone was unpaired or revoked from your Mac. Scan the QR code in MacPeek Host to pair again."
                         }
                         self.state = .failed(message: promptMessage, needsPIN: true)
                     } else {
@@ -188,8 +188,8 @@ final class StreamClient {
         }
     }
 
-    /// Performs one-time PIN pairing and returns the minted 256-bit `PairedCredential`.
-    /// Fails fast (6s timeout) on wrong/expired PIN, lockout, or unreachable Mac so the UI
+    /// Performs one-time QR token pairing and returns the minted 256-bit `PairedCredential`.
+    /// Fails fast (6s timeout) on invalid/expired token, lockout, or unreachable Mac so the UI
     /// never transitions into landscape before auth succeeds.
     static func pair(
         endpoint: NWEndpoint?,
@@ -228,7 +228,7 @@ final class StreamClient {
                     return credential
                 case .authResult:
                     let reason = String(decoding: payload.dropFirst(), as: UTF8.self)
-                    throw StreamError.connectionFailed(reason.isEmpty ? "Invalid or expired 6-digit PIN." : reason)
+                    throw StreamError.connectionFailed(reason.isEmpty ? "Invalid or expired QR code." : reason)
                 case .error:
                     throw StreamError.connectionFailed(String(decoding: payload, as: UTF8.self))
                 default:
@@ -244,7 +244,7 @@ final class StreamClient {
                 || msg.localizedCaseInsensitiveContains("closed")
                 || msg.localizedCaseInsensitiveContains("reset")
                 || msg.localizedCaseInsensitiveContains("timed out") {
-                throw StreamError.connectionFailed("Invalid or expired 6-digit PIN. Check the code in your Mac's menu bar.")
+                throw StreamError.connectionFailed("Invalid or expired QR code. Scan the current code in your Mac's menu bar.")
             }
             throw error
         }

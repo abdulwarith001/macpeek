@@ -65,7 +65,7 @@ Click the **MacPeekHost** icon in your Mac's menu bar and grant:
 - **Screen Recording** (`System Settings → Privacy & Security → Screen Recording`) — **quit and reopen `MacPeekHost` after toggling it on** so macOS applies the permission.
 - **Accessibility** (`System Settings → Privacy & Security → Accessibility`)
 - Optionally turn on **Launch at Login** and **Keep Mac Awake**.
-- When pairing, click the **MacPeekHost** menu-bar icon to view the rotating **6-digit PIN**.
+- When pairing, click the **MacPeekHost** menu-bar icon → **Pair New Device** to show the one-time **QR code**.
 
 ### 4. Build & install `MacPeek` on your iPhone
 Find your physical iPhone's **CoreDevice Identifier (UUID)** — use the `Identifier` column, not the hardware UDID:
@@ -99,7 +99,7 @@ rm -rf /tmp/MacPeekIOSDD
 On your iPhone:
 - If using a free Apple ID, trust your developer certificate under `Settings → General → VPN & Device Management`.
 - Open **MacPeek**, approve **Face ID** and **Local Network** permission.
-- Tap your Mac and enter the one-time **6-digit PIN** from the MacPeekHost menu bar.
+- Tap **Scan QR** (or your Mac) in MacPeek, allow **Camera** access once, and scan the **QR code** from **MacPeekHost → Pair New Device**.
 
 ### 5. Verify Wake-on-LAN & Display Wake
 - Connecting once automatically saves your Mac's MAC address(es) for Wake-on-LAN.

@@ -33,7 +33,7 @@ walk me through building and installing it on my devices.
 ### Security
 - **App Lock:** Locks every time you leave the app with **Face ID / Touch ID / Optic ID** + Passcode fallback, top-level privacy shield in the App Switcher, hardware-backed Keychain verification, and runtime integrity checks. Auto-prompts once per lock cycle (cancelling never loops).
 - **End-to-end transport encryption:** `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2, Perfect Forward Secrecy).
-- **One-time 6-digit Pairing PIN:** Rotates every 2 minutes and immediately after pairing, with 5-attempt exponential lockout.
+- **One-time QR code pairing:** Hidden until you click **Pair New Device**, encodes a 128-bit random token that rotates every 2 minutes and immediately after pairing, with 5-attempt exponential lockout.
 - **256-bit Device Keys:** Stored strictly in the **Apple Keychain** on both Mac and iPhone, revocable anytime from `MacPeekHost`.
 - **Zero cloud, zero tracking:** All traffic stays directly on your local Wi-Fi (or your private VPN like Tailscale).
 

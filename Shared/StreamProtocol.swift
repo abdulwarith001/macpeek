@@ -51,6 +51,85 @@ struct PairedCredential: Codable, Equatable, Sendable {
     }
 }
 
+struct PairingQRPayload: Equatable, Sendable {
+    static let version = 1
+    static let scheme = "macpeek"
+    static let host = "pair"
+
+    let name: String
+    let serviceName: String?
+    let hosts: [String]
+    let port: UInt16
+    let token: String
+
+    func toURL() -> URL? {
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        components.host = Self.host
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "v", value: String(Self.version)),
+            URLQueryItem(name: "n", value: name),
+            URLQueryItem(name: "p", value: String(port)),
+            URLQueryItem(name: "t", value: token)
+        ]
+        if let serviceName, !serviceName.isEmpty {
+            items.append(URLQueryItem(name: "s", value: serviceName))
+        }
+        if !hosts.isEmpty {
+            items.append(URLQueryItem(name: "h", value: hosts.joined(separator: ",")))
+        }
+        components.queryItems = items
+        return components.url
+    }
+
+    static func parse(from string: String) -> PairingQRPayload? {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == scheme,
+              components.host?.lowercased() == host,
+              let items = components.queryItems else {
+            return nil
+        }
+
+        var map: [String: String] = [:]
+        for item in items {
+            if let value = item.value {
+                map[item.name] = value
+            }
+        }
+
+        guard let versionStr = map["v"], Int(versionStr) == version,
+              let token = map["t"], token.count >= 16, token.count <= 128,
+              let portStr = map["p"], let port = UInt16(portStr), port > 0 else {
+            return nil
+        }
+
+        let serviceName = map["s"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = map["n"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName: String
+        if let rawName, !rawName.isEmpty {
+            resolvedName = rawName
+        } else if let serviceName, !serviceName.isEmpty {
+            resolvedName = serviceName
+        } else {
+            resolvedName = "Mac"
+        }
+
+        let parsedHosts = (map["h"] ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        return PairingQRPayload(
+            name: resolvedName,
+            serviceName: (serviceName?.isEmpty == false) ? serviceName : nil,
+            hosts: parsedHosts,
+            port: port,
+            token: token
+        )
+    }
+}
+
 enum StreamAuthMode: Sendable {
     case pairing(pin: String, deviceName: String)
     case device(PairedCredential)
@@ -431,6 +510,18 @@ enum StreamTLS {
         let input = Data("macpeek.tls.pair.v2:\(pin)".utf8)
         let digest = SHA256.hash(data: input)
         return Data(digest)
+    }
+
+    /// Generates a 128-bit URL-safe pairing token encoded in `macpeek://pair?...` QR codes.
+    static func generatePairingToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        precondition(status == errSecSuccess, "SecRandomCopyBytes failed with status \(status)")
+        return Data(bytes)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 
     static func generateDeviceKey() -> Data {

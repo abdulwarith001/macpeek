@@ -101,4 +101,28 @@ final class StreamProtocolTests: XCTestCase {
         XCTAssertNil(WakeOnLANService.buildMagicPacket(macAddress: "00:00:00:00:00:00"))
         XCTAssertNil(WakeOnLANService.buildMagicPacket(macAddress: "invalid"))
     }
+
+    func testPairingQRPayloadRoundTripAndValidation() {
+        let token = StreamTLS.generatePairingToken()
+        XCTAssertEqual(token.count, 22)
+
+        let payload = PairingQRPayload(
+            name: "Abdulwahab's MacBook",
+            serviceName: "Abdulwahab's MacBook",
+            hosts: ["192.168.18.3", "100.64.0.12"],
+            port: StreamConstants.defaultPort,
+            token: token
+        )
+        let url = payload.toURL()
+        XCTAssertNotNil(url)
+        let parsed = url.flatMap { PairingQRPayload.parse(from: $0.absoluteString) }
+        XCTAssertEqual(parsed, payload)
+
+        // Reject unrelated URLs, wrong version, missing/short token, invalid port
+        XCTAssertNil(PairingQRPayload.parse(from: "https://macpeek.enigmare.xyz"))
+        XCTAssertNil(PairingQRPayload.parse(from: "macpeek://pair?v=2&n=Mac&p=5910&t=\(token)"))
+        XCTAssertNil(PairingQRPayload.parse(from: "macpeek://pair?v=1&n=Mac&p=5910&t=short"))
+        XCTAssertNil(PairingQRPayload.parse(from: "macpeek://pair?v=1&n=Mac&p=0&t=\(token)"))
+        XCTAssertNil(PairingQRPayload.parse(from: "macpeek://other?v=1&n=Mac&p=5910&t=\(token)"))
+    }
 }

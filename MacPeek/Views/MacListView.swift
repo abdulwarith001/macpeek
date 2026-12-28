@@ -124,7 +124,7 @@ struct MacListView: View {
                         }
                     } footer: {
                         if !unpairedDiscovered.isEmpty {
-                            Text("Tap your Mac above and enter the one-time 6-digit PIN from MacPeek Host in your Mac's menu bar.")
+                            Text("Tap your Mac above, then click Pair New Device in MacPeek Host on your Mac to show its QR code.")
                         }
                     }
                 }
@@ -162,6 +162,21 @@ struct MacListView: View {
                     .accessibilityLabel("Rescan Wi-Fi")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        pendingPrompt = PendingConnectionPrompt(
+                            displayName: "Scan MacPeek QR Code",
+                            subtitle: "Point at the QR code in MacPeek Host on your Mac.",
+                            endpoint: nil,
+                            host: nil,
+                            port: StreamConstants.defaultPort,
+                            bonjourServiceName: nil,
+                            existingMac: nil,
+                            errorMessage: nil
+                        )
+                    } label: {
+                        Image(systemName: "qrcode.viewfinder")
+                    }
+                    .accessibilityLabel("Scan QR code to pair Mac")
                     Button {
                         showingTVRemote = true
                     } label: {
@@ -215,9 +230,19 @@ struct MacListView: View {
                     endpoint: prompt.endpoint,
                     host: prompt.host,
                     port: prompt.port,
-                    errorMessage: prompt.errorMessage
-                ) { credential, rememberDevice in
-                    handlePaired(prompt: prompt, credential: credential, rememberDevice: rememberDevice)
+                    errorMessage: prompt.errorMessage,
+                    resolveEndpoint: { payload in
+                        bonjour.matches(serviceName: payload.serviceName, savedName: payload.name)?.endpoint
+                    }
+                ) { payload, matchedEndpoint, resolvedHost, credential, rememberDevice in
+                    handlePaired(
+                        prompt: prompt,
+                        payload: payload,
+                        matchedEndpoint: matchedEndpoint,
+                        resolvedHost: resolvedHost,
+                        credential: credential,
+                        rememberDevice: rememberDevice
+                    )
                 }
             }
             .sheet(isPresented: $showingAddManual) {
@@ -307,7 +332,7 @@ struct MacListView: View {
             )
             onboardingRow(
                 number: "3",
-                title: "Tap Your Mac & Enter the 6-Digit PIN",
+                title: "Scan the QR Code Once",
                 detail: "After pairing once, your iPhone reconnects automatically with a 256-bit key."
             )
 
@@ -673,15 +698,28 @@ struct MacListView: View {
         )
     }
 
-    private func handlePaired(prompt: PendingConnectionPrompt, credential: PairedCredential, rememberDevice: Bool) {
+    private func handlePaired(
+        prompt: PendingConnectionPrompt,
+        payload: PairingQRPayload,
+        matchedEndpoint: NWEndpoint?,
+        resolvedHost: String?,
+        credential: PairedCredential,
+        rememberDevice: Bool
+    ) {
+        let displayName = prompt.existingMac?.name ?? payload.name
+        let serviceName = prompt.existingMac != nil
+            ? prompt.existingMac?.bonjourServiceName
+            : (prompt.bonjourServiceName ?? payload.serviceName)
+        let effectiveHost = prompt.existingMac?.host ?? resolvedHost ?? prompt.host ?? payload.hosts.first ?? ""
+        let effectivePort = payload.port
         var savedID = prompt.existingMac?.id
 
         if rememberDevice {
             let mac = prompt.existingMac ?? SavedMac(
-                name: prompt.displayName,
-                host: prompt.host ?? "",
-                port: prompt.port,
-                bonjourServiceName: prompt.bonjourServiceName
+                name: displayName,
+                host: effectiveHost,
+                port: effectivePort,
+                bonjourServiceName: serviceName
             )
             savedStore.upsert(mac)
             savedID = mac.id
@@ -694,14 +732,14 @@ struct MacListView: View {
 
         pendingPrompt = nil
         activeSession = ActiveSessionTarget(
-            displayName: prompt.displayName,
-            endpoint: prompt.endpoint,
-            host: prompt.host,
-            port: prompt.port,
+            displayName: displayName,
+            endpoint: matchedEndpoint,
+            host: matchedEndpoint == nil ? (effectiveHost.isEmpty ? nil : effectiveHost) : nil,
+            port: effectivePort,
             savedMacID: savedID,
             authMode: .device(credential),
             saveDeviceAfterPairing: false,
-            bonjourServiceName: prompt.bonjourServiceName
+            bonjourServiceName: serviceName
         )
     }
 }
@@ -728,7 +766,7 @@ private struct SetupGuideSheet: View {
                 }
 
                 Section("3. Pair Once") {
-                    Text("Click the MacPeek Host icon in your Mac's menu bar, tap your Mac in MacPeek, and enter the rotating 6-digit PIN. After pairing, both devices reconnect automatically using a 256-bit Keychain key.")
+                    Text("Click MacPeek Host in your Mac's menu bar → Pair New Device, tap Scan QR in MacPeek, and point your camera at the code. After pairing, both devices reconnect automatically using a 256-bit Keychain key.")
                         .font(.subheadline)
                 }
 

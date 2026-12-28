@@ -32,7 +32,9 @@ final class HostServer {
     private(set) var statusMessage = "Starting…"
     private(set) var lastError: String?
     private(set) var pairingPIN: String = ""
-    private(set) var pairingPINExpiresAt: Date = Date().addingTimeInterval(StreamConstants.pairingPINLifetimeSeconds)
+    private(set) var pairingQRURL: String = ""
+    private(set) var isPairingEnabled = false
+    private(set) var pairingPINExpiresAt: Date = Date()
     private(set) var pairedDevices: [PairedDeviceRecord] = []
     private(set) var failedAuthAttempts: Int = 0
     private(set) var lockoutUntil: Date?
@@ -55,8 +57,6 @@ final class HostServer {
 
     init() {
         pairedDevices = PairedDevicesKeychain.load()
-        pairingPIN = Self.generateSecureSixDigitPIN()
-        pairingPINExpiresAt = Date().addingTimeInterval(StreamConstants.pairingPINLifetimeSeconds)
         keepMacAwake = UserDefaults.standard.bool(forKey: Self.keepAwakeDefaultsKey)
         if keepMacAwake {
             updateSleepAssertion(enabled: true)
@@ -82,9 +82,29 @@ final class HostServer {
         updateSleepAssertion(enabled: enabled)
     }
 
+    func beginPairingSession(resetLockout: Bool = true) {
+        isPairingEnabled = true
+        rotatePIN(resetLockout: resetLockout)
+    }
+
+    func endPairingSession() {
+        guard isPairingEnabled || !pairingPIN.isEmpty else { return }
+        pinRotationTask?.cancel()
+        pinRotationTask = nil
+        isPairingEnabled = false
+        pairingPIN = ""
+        pairingQRURL = ""
+        pairingPINExpiresAt = .distantPast
+        if isListening {
+            restartListenerKeepingActiveSession()
+        }
+    }
+
     func rotatePIN(resetLockout: Bool = false) {
-        pairingPIN = Self.generateSecureSixDigitPIN()
+        guard isPairingEnabled else { return }
+        pairingPIN = StreamTLS.generatePairingToken()
         pairingPINExpiresAt = Date().addingTimeInterval(StreamConstants.pairingPINLifetimeSeconds)
+        pairingQRURL = Self.buildPairingQRURL(token: pairingPIN)
         if resetLockout {
             failedAuthAttempts = 0
             lockoutUntil = nil
@@ -112,7 +132,9 @@ final class HostServer {
         stopListenerOnly()
         refreshPermissions()
         restartListenerKeepingActiveSession()
-        scheduleNextPINRotation()
+        if isPairingEnabled {
+            scheduleNextPINRotation()
+        }
     }
 
     func stop() {
@@ -165,7 +187,7 @@ final class HostServer {
         do {
             let credentials = pairedDevices.map(\.credential)
             let params = StreamTLS.makeServerParameters(
-                pairingPIN: pairingPIN,
+                pairingPIN: isPairingEnabled ? pairingPIN : nil,
                 pairedDevices: credentials
             )
             let port = NWEndpoint.Port(rawValue: StreamConstants.defaultPort) ?? .any
@@ -232,6 +254,7 @@ final class HostServer {
             return
         }
 
+        let pairingActive = isPairingEnabled
         let currentPIN = pairingPIN
         let currentPINExpiry = pairingPINExpiresAt
         let currentDevices = pairedDevices
@@ -250,15 +273,17 @@ final class HostServer {
                 let authenticatedDeviceName: String
 
                 if typeByte == StreamMessageType.pairRequest.rawValue {
-                    guard let request = StreamCodec.decodePairRequest(payload),
+                    guard pairingActive,
+                          !currentPIN.isEmpty,
+                          let request = StreamCodec.decodePairRequest(payload),
                           Date() <= currentPINExpiry,
                           Self.constantTimeEquals(request.pin, currentPIN) else {
                         Self.send(
-                            StreamCodec.encodeAuthResult(ok: false, message: "Invalid or expired 6-digit PIN."),
+                            StreamCodec.encodeAuthResult(ok: false, message: "Invalid or expired QR code. Scan the current code in MacPeek Host."),
                             on: connection
                         )
                         connection.cancel()
-                        await self?.recordAuthFailure(context: "Invalid pairing PIN")
+                        await self?.recordAuthFailure(context: "Invalid pairing QR code")
                         return
                     }
 
@@ -277,7 +302,7 @@ final class HostServer {
                     let deviceID = String(decoding: payload, as: UTF8.self)
                     guard let matched = currentDevices.first(where: { Self.constantTimeEquals($0.id, deviceID) }) else {
                         Self.send(
-                            StreamCodec.encodeAuthResult(ok: false, message: "Device is no longer paired. Enter the current 6-digit PIN."),
+                            StreamCodec.encodeAuthResult(ok: false, message: "Device is no longer paired. Scan the current QR code in MacPeek Host."),
                             on: connection
                         )
                         connection.cancel()
@@ -396,8 +421,8 @@ final class HostServer {
         PairedDevicesKeychain.save(pairedDevices)
         failedAuthAttempts = 0
         lockoutUntil = nil
-        // Immediately rotate the 6-digit PIN so it cannot be reused, and reload listener PSKs.
-        rotatePIN()
+        // Disable pairing and hide the QR code immediately after pairing completes.
+        endPairingSession()
     }
 
     private func recordAuthFailure(context: String) {
@@ -718,13 +743,67 @@ final class HostServer {
         return diff == 0
     }
 
-    private static func generateSecureSixDigitPIN() -> String {
-        var value: UInt32 = 0
-        let status = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt32>.size, &value)
-        if status == errSecSuccess {
-            return String(format: "%06d", value % 1_000_000)
+    private nonisolated static func buildPairingQRURL(token: String) -> String {
+        let hostName = Host.current().localizedName ?? "Mac"
+        let hosts = collectLocalIPv4Addresses()
+        let payload = PairingQRPayload(
+            name: hostName,
+            serviceName: hostName,
+            hosts: hosts,
+            port: StreamConstants.defaultPort,
+            token: token
+        )
+        return payload.toURL()?.absoluteString ?? ""
+    }
+
+    /// Collects active non-loopback IPv4 addresses (LAN `en*` first, then Tailscale `100.x` on `utun*`).
+    private nonisolated static func collectLocalIPv4Addresses() -> [String] {
+        var lanAddresses: [String] = []
+        var tailscaleAddresses: [String] = []
+
+        var ifaddrPointer: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPointer) == 0, let first = ifaddrPointer else {
+            return []
         }
-        return String(format: "%06d", Int.random(in: 0...999_999))
+        defer { freeifaddrs(ifaddrPointer) }
+
+        var current: UnsafeMutablePointer<ifaddrs>? = first
+        while let ptr = current {
+            let addr = ptr.pointee
+            defer { current = addr.ifa_next }
+
+            guard let namePtr = addr.ifa_name,
+                  let sockAddr = addr.ifa_addr,
+                  sockAddr.pointee.sa_family == UInt8(AF_INET) else {
+                continue
+            }
+            let name = String(cString: namePtr)
+            let isUp = (addr.ifa_flags & UInt32(IFF_UP)) != 0
+            let isLoopback = (addr.ifa_flags & UInt32(IFF_LOOPBACK)) != 0
+            guard isUp, !isLoopback else { continue }
+
+            var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let result = getnameinfo(
+                sockAddr,
+                socklen_t(sockAddr.pointee.sa_len),
+                &hostBuffer,
+                socklen_t(hostBuffer.count),
+                nil,
+                0,
+                NI_NUMERICHOST
+            )
+            guard result == 0 else { continue }
+            let ip = String(cString: hostBuffer)
+            if ip.hasPrefix("169.254.") { continue } // Skip link-local fallback addresses
+
+            if name.hasPrefix("en"), !lanAddresses.contains(ip) {
+                lanAddresses.append(ip)
+            } else if name.hasPrefix("utun"), ip.hasPrefix("100."), !tailscaleAddresses.contains(ip) {
+                tailscaleAddresses.append(ip)
+            }
+        }
+
+        return Array((lanAddresses + tailscaleAddresses).prefix(2))
     }
 }
 

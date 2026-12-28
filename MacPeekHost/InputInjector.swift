@@ -15,6 +15,51 @@ enum InputInjector {
         CGPreflightScreenCaptureAccess()
     }
 
+    /// Returns `true` only when macOS reports the current session is on the lock screen.
+    static var isScreenLocked: Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        return (dict["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
+
+    /// Clears any held modifier flags so remote unlock typing can't be altered by stuck keys.
+    static func clearModifiers() {
+        modifierLock.lock()
+        activeModifiers = []
+        modifierLock.unlock()
+    }
+
+    /// Types the Mac unlock password directly via `CGEvent` keystrokes (never touches the clipboard)
+    /// and presses Return. Caller must verify `isScreenLocked` immediately beforehand.
+    static func typeUnlockPassword(_ passwordData: Data) {
+        guard let text = String(data: passwordData, encoding: .utf8), !text.isEmpty else {
+            return
+        }
+        clearModifiers()
+
+        // Nudge the lock screen with a harmless Shift tap so the password field is ready if hidden.
+        if let shiftDown = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Shift), keyDown: true),
+           let shiftUp = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Shift), keyDown: false) {
+            shiftDown.post(tap: .cghidEventTap)
+            shiftUp.post(tap: .cghidEventTap)
+        }
+        usleep(150_000)
+
+        for ch in text {
+            guard let keysym = MacKeysym.forCharacter(ch) else { continue }
+            keyEvent(keysym: keysym, down: true)
+            usleep(6_000)
+            keyEvent(keysym: keysym, down: false)
+            usleep(12_000)
+        }
+
+        usleep(80_000)
+        keyEvent(keysym: MacKeysym.returnKey, down: true)
+        usleep(12_000)
+        keyEvent(keysym: MacKeysym.returnKey, down: false)
+    }
+
     static func promptAccessibilityPermission() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let options = [key: true] as CFDictionary

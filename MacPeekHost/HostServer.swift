@@ -52,6 +52,8 @@ final class HostServer {
     @ObservationIgnored private var sleepAssertionID: IOPMAssertionID = 0
     @ObservationIgnored private var hasSleepAssertion = false
     @ObservationIgnored private var pinRotationTask: Task<Void, Never>?
+    @ObservationIgnored private var lockStateTask: Task<Void, Never>?
+    @ObservationIgnored private var isProcessingUnlock = false
 
     private let networkQueue = DispatchQueue(label: "com.macpeek.host.network", qos: .userInteractive)
 
@@ -391,11 +393,14 @@ final class HostServer {
                 }
 
                 Self.send(StreamCodec.encodeStreamInfo(width: dims.width, height: dims.height, hostName: hostName), on: connection)
+                let initialLocked = InputInjector.isScreenLocked
+                Self.send(StreamCodec.encodeLockState(locked: initialLocked), on: connection)
+                await self?.startLockStateMonitor(for: connection, initialLocked: initialLocked)
 
                 while !Task.isCancelled {
                     let (msgRaw, body) = try await reader.readPacket()
                     guard let msgType = StreamMessageType(rawValue: msgRaw) else { continue }
-                    await self?.handleClientMessage(type: msgType, payload: body, streamer: streamer)
+                    await self?.handleClientMessage(type: msgType, payload: body, streamer: streamer, connection: connection)
                 }
             } catch is CancellationError {
                 // Normal disconnect
@@ -567,7 +572,7 @@ final class HostServer {
         return StreamCodec.normalizedUniqueMACAddresses(candidates)
     }
 
-    private func handleClientMessage(type: StreamMessageType, payload: Data, streamer: ScreenStreamer) {
+    private func handleClientMessage(type: StreamMessageType, payload: Data, streamer: ScreenStreamer, connection: NWConnection) {
         switch type {
         case .requestKeyframe:
             streamer.requestKeyframe()
@@ -615,13 +620,79 @@ final class HostServer {
             let text = String(decoding: payload.dropFirst(), as: UTF8.self)
             InputInjector.pasteClipboard(text, pasteAfter: pasteAfter)
 
+        case .unlockMac:
+            handleUnlockRequest(payload: payload, on: connection)
+
         default:
             break
         }
     }
 
+    private func startLockStateMonitor(for connection: NWConnection, initialLocked: Bool) {
+        lockStateTask?.cancel()
+        lockStateTask = Task { @MainActor [weak self] in
+            var lastLocked = initialLocked
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(800))
+                guard let self, !Task.isCancelled, self.activeConnection === connection else { break }
+                let locked = InputInjector.isScreenLocked
+                if locked != lastLocked {
+                    lastLocked = locked
+                    Self.send(StreamCodec.encodeLockState(locked: locked), on: connection)
+                }
+            }
+        }
+    }
+
+    private func handleUnlockRequest(payload: Data, on connection: NWConnection) {
+        guard !isProcessingUnlock else { return }
+        guard let decoded = StreamCodec.decodeUnlockMac(payload) else {
+            Self.send(StreamCodec.encodeUnlockResult(ok: false, message: "Invalid unlock request."), on: connection)
+            return
+        }
+        guard InputInjector.isScreenLocked else {
+            Self.send(StreamCodec.encodeLockState(locked: false), on: connection)
+            Self.send(StreamCodec.encodeUnlockResult(ok: false, message: "Mac is already unlocked."), on: connection)
+            return
+        }
+
+        isProcessingUnlock = true
+        var secret = decoded
+        Task.detached(priority: .userInitiated) { [weak self] in
+            defer {
+                if !secret.isEmpty {
+                    secret.resetBytes(in: 0..<secret.count)
+                }
+                Task { @MainActor [weak self] in
+                    self?.isProcessingUnlock = false
+                }
+            }
+
+            InputInjector.typeUnlockPassword(secret)
+
+            // Confirm whether macOS actually exited the lock screen.
+            for _ in 0..<17 {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !InputInjector.isScreenLocked {
+                    Self.send(StreamCodec.encodeLockState(locked: false), on: connection)
+                    Self.send(StreamCodec.encodeUnlockResult(ok: true, message: "Mac unlocked."), on: connection)
+                    return
+                }
+            }
+
+            Self.send(StreamCodec.encodeLockState(locked: true), on: connection)
+            Self.send(
+                StreamCodec.encodeUnlockResult(ok: false, message: "Password wasn't accepted. Check it in Edit Mac."),
+                on: connection
+            )
+        }
+    }
+
     private func disconnectActiveClient() {
         heldDragButton = nil
+        isProcessingUnlock = false
+        lockStateTask?.cancel()
+        lockStateTask = nil
         activeReceiveTask?.cancel()
         activeReceiveTask = nil
         activeConnection?.cancel()

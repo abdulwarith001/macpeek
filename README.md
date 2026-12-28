@@ -35,6 +35,7 @@ walk me through building and installing it on my devices.
 - **End-to-end transport encryption:** `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2, Perfect Forward Secrecy).
 - **One-time QR code pairing:** Hidden until you click **Pair New Device**, encodes a 128-bit random token that rotates every 2 minutes and immediately after pairing, with 5-attempt exponential lockout.
 - **256-bit Device Keys:** Stored strictly in the **Apple Keychain** on both Mac and iPhone, revocable anytime from `MacPeekHost`.
+- **Optional Face ID Mac Unlock:** Save your Mac login password in the iPhone's hardware Keychain gated strictly by `.biometryCurrentSet` (no passcode fallback, invalidated if Face ID changes, never synced to iCloud). `MacPeekHost` refuses to type unless macOS reports `CGSSessionScreenIsLocked == true`, never touches the clipboard, and wipes buffers after use.
 - **Zero cloud, zero tracking:** All traffic stays directly on your local Wi-Fi (or your private VPN like Tailscale).
 
 ## Targets & Docs

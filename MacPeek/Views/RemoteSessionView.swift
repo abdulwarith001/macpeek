@@ -23,6 +23,9 @@ struct RemoteSessionView: View {
     @State private var preferLandscape = false
     @State private var trackpadOnRight = true
     @State private var pausedInBackground = false
+    @State private var isMacLocked = false
+    @State private var hasSavedUnlockPassword = false
+    @State private var isUnlockingMac = false
 
     init(
         target: ActiveSessionTarget,
@@ -159,6 +162,7 @@ struct RemoteSessionView: View {
         .statusBarHidden(!showToolbar)
         .onAppear {
             OrientationLock.apply(.portrait, preferred: .portrait)
+            hasSavedUnlockPassword = target.savedMacID.map(KeychainStore.hasMacPassword(for:)) ?? false
             startConnection()
         }
         .onDisappear {
@@ -218,6 +222,37 @@ struct RemoteSessionView: View {
                         keyboardActive = false
                     }
                     .accessibilityLabel("Dismiss keyboard")
+            }
+
+            if isConnected && isMacLocked && hasSavedUnlockPassword && !keyboardActive {
+                VStack {
+                    Spacer()
+                    Button {
+                        unlockMacWithFaceID()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isUnlockingMac {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "faceid")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Text(isUnlockingMac ? "Unlocking…" : "Unlock with Face ID")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 1))
+                    }
+                    .disabled(isUnlockingMac)
+                    .environment(\.colorScheme, .dark)
+                    .padding(.bottom, 14)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -429,6 +464,8 @@ struct RemoteSessionView: View {
 
     private func startConnection() {
         didMarkConnected = false
+        isMacLocked = false
+        isUnlockingMac = false
         displayController.reset()
         streamClient.onPairedCredential = { [savedMacID = target.savedMacID, shouldSave = target.saveDeviceAfterPairing] credential in
             if shouldSave, let savedMacID {
@@ -438,6 +475,24 @@ struct RemoteSessionView: View {
         streamClient.onWakeAddresses = { [savedMacID = target.savedMacID, savedStore] addresses in
             guard let savedMacID else { return }
             savedStore.updateWakeAddresses(id: savedMacID, addresses: addresses)
+        }
+        streamClient.onLockStateChange = { locked in
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isMacLocked = locked
+            }
+            if !locked {
+                isUnlockingMac = false
+            }
+        }
+        streamClient.onUnlockResult = { ok, message in
+            isUnlockingMac = false
+            if ok {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showToast(message.isEmpty ? "Mac unlocked" : message)
+            } else {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                showToast(message.isEmpty ? "Could not unlock Mac" : message)
+            }
         }
         streamClient.onVideoConfig = { [displayController] sps, pps in
             displayController.setParameterSets(sps: sps, pps: pps)
@@ -469,6 +524,37 @@ struct RemoteSessionView: View {
             showToast("Sent clipboard & ⌘V")
         } catch {
             showToast(error.localizedDescription)
+        }
+    }
+
+    private func unlockMacWithFaceID() {
+        guard let macID = target.savedMacID, !isUnlockingMac else { return }
+        isUnlockingMac = true
+
+        Task { @MainActor in
+            do {
+                var secret = try await KeychainStore.readMacPasswordData(
+                    for: macID,
+                    reason: "Unlock \(target.displayName)"
+                )
+                defer {
+                    if !secret.isEmpty {
+                        secret.resetBytes(in: 0..<secret.count)
+                    }
+                }
+                guard isMacLocked else {
+                    isUnlockingMac = false
+                    showToast("Mac is already unlocked")
+                    return
+                }
+                try streamClient.sendUnlockPassword(secret)
+            } catch KeychainError.authenticationCancelled {
+                isUnlockingMac = false
+            } catch {
+                isUnlockingMac = false
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                showToast(error.localizedDescription)
+            }
         }
     }
 

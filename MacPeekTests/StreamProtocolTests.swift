@@ -125,4 +125,30 @@ final class StreamProtocolTests: XCTestCase {
         XCTAssertNil(PairingQRPayload.parse(from: "macpeek://pair?v=1&n=Mac&p=0&t=\(token)"))
         XCTAssertNil(PairingQRPayload.parse(from: "macpeek://other?v=1&n=Mac&p=5910&t=\(token)"))
     }
+
+    func testUnlockAndLockStateCodecs() {
+        let secret = Data("P@ssw0rd! #€".utf8)
+        let unlockPacket = StreamCodec.encodeUnlockMac(passwordData: secret)
+        XCTAssertEqual(unlockPacket[0], StreamMessageType.unlockMac.rawValue)
+        let unlockPayload = Data(unlockPacket.dropFirst(StreamConstants.headerSize))
+        XCTAssertEqual(StreamCodec.decodeUnlockMac(unlockPayload), secret)
+        XCTAssertNil(StreamCodec.decodeUnlockMac(Data()))
+        XCTAssertNil(StreamCodec.decodeUnlockMac(Data(repeating: 0x41, count: 1025)))
+
+        let lockedPacket = StreamCodec.encodeLockState(locked: true)
+        XCTAssertEqual(StreamCodec.decodeLockState(Data(lockedPacket.dropFirst(StreamConstants.headerSize))), true)
+        let unlockedPacket = StreamCodec.encodeLockState(locked: false)
+        XCTAssertEqual(StreamCodec.decodeLockState(Data(unlockedPacket.dropFirst(StreamConstants.headerSize))), false)
+        XCTAssertNil(StreamCodec.decodeLockState(Data()))
+
+        let okResult = StreamCodec.encodeUnlockResult(ok: true, message: "Mac unlocked.")
+        let decodedOk = StreamCodec.decodeUnlockResult(Data(okResult.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedOk?.ok, true)
+        XCTAssertEqual(decodedOk?.message, "Mac unlocked.")
+
+        let failResult = StreamCodec.encodeUnlockResult(ok: false, message: "Mac is already unlocked.")
+        let decodedFail = StreamCodec.decodeUnlockResult(Data(failResult.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedFail?.ok, false)
+        XCTAssertEqual(decodedFail?.message, "Mac is already unlocked.")
+    }
 }

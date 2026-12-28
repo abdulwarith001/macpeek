@@ -394,6 +394,10 @@ struct ManualMacEditorSheet: View {
     @State private var host = ""
     @State private var portString = String(StreamConstants.defaultPort)
     @State private var validationError: String?
+    @State private var hasSavedPassword = false
+    @State private var macPasswordInput = ""
+    @State private var passwordStatusMessage: String?
+    @State private var passwordErrorMessage: String?
 
     init(mode: Mode, onSave: @escaping (SavedMac) -> Void) {
         self.mode = mode
@@ -402,6 +406,7 @@ struct ManualMacEditorSheet: View {
             _name = State(initialValue: mac.name)
             _host = State(initialValue: mac.host)
             _portString = State(initialValue: String(mac.port))
+            _hasSavedPassword = State(initialValue: KeychainStore.hasMacPassword(for: mac.id))
         }
     }
 
@@ -416,6 +421,55 @@ struct ManualMacEditorSheet: View {
                         .keyboardType(.URL)
                     TextField("Port (default \(StreamConstants.defaultPort))", text: $portString)
                         .keyboardType(.numberPad)
+                }
+
+                if case .edit(let mac) = mode {
+                    Section {
+                        if hasSavedPassword {
+                            Label("Saved with Face ID", systemImage: "faceid")
+                                .font(.subheadline)
+                                .foregroundStyle(.green)
+                        }
+
+                        SecureField(
+                            hasSavedPassword ? "New Mac login password" : "Mac login password",
+                            text: $macPasswordInput
+                        )
+                        .textContentType(.password)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+
+                        Button {
+                            savePassword(for: mac.id)
+                        } label: {
+                            Label(
+                                hasSavedPassword ? "Update Password" : "Save with Face ID",
+                                systemImage: "faceid"
+                            )
+                        }
+                        .disabled(macPasswordInput.isEmpty)
+
+                        if hasSavedPassword {
+                            Button("Remove Saved Password", role: .destructive) {
+                                removePassword(for: mac.id)
+                            }
+                        }
+
+                        if let passwordStatusMessage {
+                            Text(passwordStatusMessage)
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                        if let passwordErrorMessage {
+                            Text(passwordErrorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    } header: {
+                        Text("Face ID Unlock")
+                    } footer: {
+                        Text("Stored only on this iPhone, locked to your current Face ID. Never synced to iCloud.")
+                    }
                 }
 
                 if let validationError {
@@ -437,6 +491,34 @@ struct ManualMacEditorSheet: View {
                         .fontWeight(.semibold)
                 }
             }
+        }
+    }
+
+    private func savePassword(for macID: UUID) {
+        passwordStatusMessage = nil
+        passwordErrorMessage = nil
+        do {
+            try KeychainStore.saveMacPassword(macPasswordInput, for: macID)
+            macPasswordInput = ""
+            hasSavedPassword = true
+            passwordStatusMessage = "Saved."
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            passwordErrorMessage = error.localizedDescription
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    private func removePassword(for macID: UUID) {
+        passwordStatusMessage = nil
+        passwordErrorMessage = nil
+        do {
+            try KeychainStore.deleteMacPassword(for: macID)
+            macPasswordInput = ""
+            hasSavedPassword = false
+            passwordStatusMessage = "Removed."
+        } catch {
+            passwordErrorMessage = error.localizedDescription
         }
     }
 

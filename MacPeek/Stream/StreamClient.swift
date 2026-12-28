@@ -15,6 +15,8 @@ final class StreamClient {
     @ObservationIgnored var onWakeAddresses: (([String]) -> Void)?
     @ObservationIgnored var onVideoConfig: ((Data, Data) -> Void)?
     @ObservationIgnored var onVideoFrame: ((Bool, UInt64, Data) -> Void)?
+    @ObservationIgnored var onLockStateChange: ((Bool) -> Void)?
+    @ObservationIgnored var onUnlockResult: ((Bool, String) -> Void)?
 
     @ObservationIgnored private var connection: NWConnection?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
@@ -145,6 +147,20 @@ final class StreamClient {
                         }
                         conn.cancel()
                         return
+
+                    case .lockState:
+                        if let locked = StreamCodec.decodeLockState(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.onLockStateChange?(locked)
+                            }
+                        }
+
+                    case .unlockResult:
+                        if let (ok, message) = StreamCodec.decodeUnlockResult(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.onUnlockResult?(ok, message)
+                            }
+                        }
 
                     default:
                         break
@@ -350,6 +366,13 @@ final class StreamClient {
             throw StreamError.connectionClosed
         }
         Self.send(StreamCodec.encodeClipboard(text: text, pasteAfter: pasteAfter), on: connection)
+    }
+
+    func sendUnlockPassword(_ passwordData: Data) throws {
+        guard let connection else {
+            throw StreamError.connectionClosed
+        }
+        Self.send(StreamCodec.encodeUnlockMac(passwordData: passwordData), on: connection)
     }
 
     private nonisolated static func send(_ data: Data, on connection: NWConnection) {

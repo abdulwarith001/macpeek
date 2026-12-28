@@ -25,6 +25,7 @@ enum StreamMessageType: UInt8, Sendable {
     case scrollPixel = 13
     case keyEvent = 14
     case clipboardText = 15
+    case unlockMac = 16
 
     // Host -> Client
     case authResult = 100
@@ -34,6 +35,8 @@ enum StreamMessageType: UInt8, Sendable {
     case error = 104
     case pairApproved = 105
     case hostWakeInfo = 106
+    case lockState = 107
+    case unlockResult = 108
 }
 
 enum StreamMouseButton: UInt8, Sendable {
@@ -367,6 +370,38 @@ enum StreamCodec {
         data.append(pasteAfter ? 1 : 0)
         data.append(Data(text.utf8))
         return encodePacket(type: .clipboardText, payload: data)
+    }
+
+    static func encodeUnlockMac(passwordData: Data) -> Data {
+        encodePacket(type: .unlockMac, payload: passwordData)
+    }
+
+    static func decodeUnlockMac(_ payload: Data) -> Data? {
+        guard !payload.isEmpty, payload.count <= 1024 else { return nil }
+        return payload
+    }
+
+    static func encodeLockState(locked: Bool) -> Data {
+        encodePacket(type: .lockState, payload: Data([locked ? 1 : 0]))
+    }
+
+    static func decodeLockState(_ payload: Data) -> Bool? {
+        guard payload.count == 1 else { return nil }
+        return payload[payload.startIndex] != 0
+    }
+
+    static func encodeUnlockResult(ok: Bool, message: String = "") -> Data {
+        var data = Data()
+        data.append(ok ? 1 : 0)
+        data.append(Data(message.utf8))
+        return encodePacket(type: .unlockResult, payload: data)
+    }
+
+    static func decodeUnlockResult(_ payload: Data) -> (ok: Bool, message: String)? {
+        guard payload.count >= 1 else { return nil }
+        let ok = payload[payload.startIndex] != 0
+        let message = String(decoding: payload.dropFirst(), as: UTF8.self)
+        return (ok, message)
     }
 
     static func encodeError(_ message: String) -> Data {

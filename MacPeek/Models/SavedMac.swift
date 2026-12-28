@@ -72,6 +72,7 @@ final class SavedMacStore {
     func delete(_ mac: SavedMac) {
         macs.removeAll(where: { $0.id == mac.id })
         try? KeychainStore.deleteCredential(for: mac.id)
+        try? KeychainStore.deleteMacPassword(for: mac.id)
         save()
     }
 

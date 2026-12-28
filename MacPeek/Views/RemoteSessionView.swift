@@ -200,15 +200,26 @@ struct RemoteSessionView: View {
     }
 
     private var desktopPane: some View {
-        H264VideoCanvasView(
-            desktopSize: streamClient.desktopSize,
-            resetZoomToken: resetZoomToken,
-            displayController: displayController,
-            onDisplayScroll: { dx, dy in
-                let pt = cursorController.point
-                streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
+        ZStack {
+            H264VideoCanvasView(
+                desktopSize: streamClient.desktopSize,
+                resetZoomToken: resetZoomToken,
+                displayController: displayController,
+                onDisplayScroll: { dx, dy in
+                    let pt = cursorController.point
+                    streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
+                }
+            )
+
+            if keyboardActive {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        keyboardActive = false
+                    }
+                    .accessibilityLabel("Dismiss keyboard")
             }
-        )
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -356,7 +367,7 @@ struct RemoteSessionView: View {
     private var sessionSubtitle: String {
         switch streamClient.state {
         case .idle, .connecting: return "Connecting…"
-        case .authenticating: return "Verifying PIN…"
+        case .authenticating: return "Authenticating…"
         case .initializing: return "Starting stream…"
         case .connected(_, let w, let h): return "\(w)×\(h)"
         case .disconnected: return "Disconnected"

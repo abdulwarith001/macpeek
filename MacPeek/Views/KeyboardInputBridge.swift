@@ -59,6 +59,7 @@ struct KeyboardInputBridge: UIViewRepresentable {
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             syncDiffIfFinalized(textField)
             parent.onInsertText("\n")
+            textField.resignFirstResponder()
             return false
         }
 

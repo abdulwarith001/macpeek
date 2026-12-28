@@ -31,6 +31,10 @@ struct MacListView: View {
     @State private var alertMessage: String?
     @State private var wakingMacID: UUID?
     @State private var wakeTask: Task<Void, Never>?
+    @State private var isNetworkAvailable = true
+    @State private var pathMonitor: NWPathMonitor?
+    @State private var tvReachability: [UUID: Bool] = [:]
+    @State private var tvProbeTask: Task<Void, Never>?
 
     private var unpairedDiscovered: [DiscoveredMac] {
         bonjour.discovered.filter { item in
@@ -150,6 +154,7 @@ struct MacListView: View {
                     Button {
                         bonjour.start(userInitiated: true)
                         tvDiscovery.start(userInitiated: true)
+                        probeSavedTVs()
                     } label: {
                         if bonjour.isRefreshing {
                             ProgressView()
@@ -193,10 +198,15 @@ struct MacListView: View {
             }
             .onAppear {
                 savedTVStore.reload()
+                startNetworkMonitor()
                 bonjour.start()
                 tvDiscovery.start()
+                probeSavedTVs()
             }
             .onDisappear {
+                stopNetworkMonitor()
+                tvProbeTask?.cancel()
+                tvProbeTask = nil
                 bonjour.stop()
                 tvDiscovery.stop()
                 wakeTask?.cancel()
@@ -206,13 +216,19 @@ struct MacListView: View {
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active && activeSession == nil && activeTVTarget == nil {
                     savedTVStore.reload()
+                    startNetworkMonitor()
                     bonjour.start()
                     tvDiscovery.start()
+                    probeSavedTVs()
                 }
+            }
+            .onChange(of: tvDiscovery.discovered) { _, _ in
+                probeSavedTVs()
             }
             .refreshable {
                 bonjour.start(userInitiated: true)
                 tvDiscovery.start(userInitiated: true)
+                probeSavedTVs()
                 try? await Task.sleep(for: .milliseconds(700))
             }
             .sheet(isPresented: $showingSetupGuide) {
@@ -434,19 +450,19 @@ struct MacListView: View {
     }
 
     private func savedTVRow(_ tv: SavedTV) -> some View {
-        let onlineMatch = tvDiscovery.matches(serviceName: tv.bonjourServiceName, savedName: tv.name)
+        let isOnline = isNetworkAvailable && (tvReachability[tv.id] == true)
         return HStack(spacing: 12) {
-            Image(systemName: onlineMatch != nil ? "tv.fill" : "tv")
+            Image(systemName: isOnline ? "tv.fill" : "tv")
                 .font(.title3)
-                .foregroundStyle(onlineMatch != nil ? .green : .secondary)
+                .foregroundStyle(isOnline ? .green : .secondary)
                 .frame(width: 28)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(tv.name)
                     .font(.body.weight(.medium))
                 HStack(spacing: 6) {
-                    Text(onlineMatch != nil ? "Online" : tv.host)
-                        .foregroundStyle(onlineMatch != nil ? .green : .secondary)
+                    Text(isOnline ? "Online" : "Offline")
+                        .foregroundStyle(isOnline ? .green : .secondary)
                     if let last = tv.lastConnected {
                         Text("•")
                             .foregroundStyle(.secondary)
@@ -462,10 +478,120 @@ struct MacListView: View {
 
             Text("Remote")
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.tint)
+                .foregroundStyle(isOnline ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
         }
         .contentShape(Rectangle())
         .padding(.vertical, 4)
+    }
+
+    private func startNetworkMonitor() {
+        stopNetworkMonitor()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [self] path in
+            let satisfied = (path.status == .satisfied)
+                && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) || path.usesInterfaceType(.other))
+            Task { @MainActor in
+                let changed = (self.isNetworkAvailable != satisfied)
+                self.isNetworkAvailable = satisfied
+                if !satisfied {
+                    self.tvReachability = [:]
+                } else if changed {
+                    self.probeSavedTVs()
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.macpeek.network.monitor", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    private func stopNetworkMonitor() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+    }
+
+    private func probeSavedTVs() {
+        tvProbeTask?.cancel()
+        let tvs = savedTVStore.tvs
+        guard isNetworkAvailable, !tvs.isEmpty else {
+            tvReachability = [:]
+            return
+        }
+
+        let candidates: [(id: UUID, endpoint: NWEndpoint)] = tvs.compactMap { tv in
+            if let match = tvDiscovery.matches(serviceName: tv.bonjourServiceName, savedName: tv.name) {
+                return (tv.id, match.endpoint)
+            }
+            if !tv.host.isEmpty, let port = NWEndpoint.Port(rawValue: tv.controlPort) {
+                return (tv.id, .hostPort(host: NWEndpoint.Host(tv.host), port: port))
+            }
+            return nil
+        }
+
+        tvProbeTask = Task { @MainActor in
+            for candidate in candidates {
+                if Task.isCancelled { return }
+                let reachable = await Self.probeTCPEndpoint(candidate.endpoint, timeoutSeconds: 1.2)
+                if Task.isCancelled { return }
+                tvReachability[candidate.id] = reachable
+            }
+        }
+    }
+
+    nonisolated private static func probeTCPEndpoint(_ endpoint: NWEndpoint, timeoutSeconds: TimeInterval) async -> Bool {
+        await withCheckedContinuation { continuation in
+            final class ProbeGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                private let continuation: CheckedContinuation<Bool, Never>
+                private let conn: NWConnection
+                private var timeoutWork: DispatchWorkItem?
+                init(continuation: CheckedContinuation<Bool, Never>, conn: NWConnection) {
+                    self.continuation = continuation
+                    self.conn = conn
+                }
+                func setTimeout(_ work: DispatchWorkItem) {
+                    lock.lock()
+                    if done { lock.unlock(); work.cancel(); return }
+                    timeoutWork = work
+                    lock.unlock()
+                }
+                func finish(_ reachable: Bool) {
+                    lock.lock()
+                    guard !done else { lock.unlock(); return }
+                    done = true
+                    let work = timeoutWork
+                    timeoutWork = nil
+                    lock.unlock()
+                    work?.cancel()
+                    conn.cancel()
+                    continuation.resume(returning: reachable)
+                }
+            }
+
+            let params = NWParameters.tcp
+            params.includePeerToPeer = true
+            let conn = NWConnection(to: endpoint, using: params)
+            let gate = ProbeGate(continuation: continuation, conn: conn)
+            let queue = DispatchQueue(label: "com.macpeek.tv.probe", qos: .utility)
+
+            let timeout = DispatchWorkItem {
+                gate.finish(false)
+            }
+            gate.setTimeout(timeout)
+            queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeout)
+
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    gate.finish(true)
+                case .failed, .cancelled:
+                    gate.finish(false)
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+        }
     }
 
     private func openSavedTV(_ tv: SavedTV) {
@@ -506,9 +632,10 @@ struct MacListView: View {
 
     private func savedMacRow(_ mac: SavedMac) -> some View {
         let hasKey = (try? KeychainStore.readCredential(for: mac.id)) != nil
-        let isOnline = bonjour.matches(serviceName: mac.bonjourServiceName, savedName: mac.name) != nil || mac.bonjourServiceName == nil
+        let isBonjourMac = (mac.bonjourServiceName != nil)
+        let isOnline = isNetworkAvailable && isBonjourMac && (bonjour.matches(serviceName: mac.bonjourServiceName, savedName: mac.name) != nil)
         let isWaking = wakingMacID == mac.id
-        let canWake = !isOnline && !mac.normalizedWakeAddresses.isEmpty
+        let canWake = isNetworkAvailable && isBonjourMac && !isOnline && !mac.normalizedWakeAddresses.isEmpty
 
         return HStack(spacing: 12) {
             Image(systemName: isOnline ? "macbook.and.iphone" : (isWaking ? "power.circle" : "desktopcomputer"))
@@ -565,7 +692,7 @@ struct MacListView: View {
             } else {
                 Text(hasKey ? "Connect" : "Pair")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(isOnline ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .foregroundStyle((isOnline || !isBonjourMac) && isNetworkAvailable ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             }
         }
         .contentShape(Rectangle())

@@ -18,12 +18,28 @@ final class TVDiscovery {
 
     @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private var refreshFinishTask: Task<Void, Never>?
+    @ObservationIgnored private var defunctRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var defunctRetryCount = 0
     private let queue = DispatchQueue(label: "com.macpeek.tv.bonjour", qos: .utility)
 
     func start(userInitiated: Bool = false) {
+        if userInitiated {
+            defunctRetryCount = 0
+        }
+        startInternal(userInitiated: userInitiated, isDefunctRetry: false)
+    }
+
+    private func startInternal(userInitiated: Bool, isDefunctRetry: Bool) {
+        defunctRetryTask?.cancel()
+        defunctRetryTask = nil
+
         let oldBrowser = browser
         browser = nil
         oldBrowser?.cancel()
+
+        if userInitiated || !isDefunctRetry {
+            discovered = []
+        }
 
         state = .searching
         if userInitiated {
@@ -46,11 +62,20 @@ final class TVDiscovery {
                 guard let self, let nwBrowser, self.browser === nwBrowser else { return }
                 switch newState {
                 case .ready:
+                    self.defunctRetryCount = 0
                     self.state = .ready
                 case .waiting(let error), .failed(let error):
-                    self.state = .failed(self.describe(error))
+                    self.discovered = []
                     self.isRefreshing = false
+                    if Self.isDefunctConnection(error), self.defunctRetryCount < 2 {
+                        self.defunctRetryCount += 1
+                        self.state = .searching
+                        self.scheduleDefunctRetry()
+                    } else {
+                        self.state = .failed(self.describe(error))
+                    }
                 case .cancelled:
+                    self.discovered = []
                     self.state = .idle
                     self.isRefreshing = false
                 default:
@@ -81,14 +106,19 @@ final class TVDiscovery {
     func stop() {
         refreshFinishTask?.cancel()
         refreshFinishTask = nil
+        defunctRetryTask?.cancel()
+        defunctRetryTask = nil
+        defunctRetryCount = 0
         let oldBrowser = browser
         browser = nil
         oldBrowser?.cancel()
+        discovered = []
         state = .idle
         isRefreshing = false
     }
 
     func matches(serviceName: String?, savedName: String) -> DiscoveredTV? {
+        guard state == .ready else { return nil }
         if let serviceName {
             let target = serviceName.precomposedStringWithCanonicalMapping
             if let match = discovered.first(where: { $0.normalizedName == target }) {
@@ -97,6 +127,22 @@ final class TVDiscovery {
         }
         let fallback = savedName.precomposedStringWithCanonicalMapping
         return discovered.first(where: { $0.normalizedName == fallback })
+    }
+
+    private func scheduleDefunctRetry() {
+        defunctRetryTask?.cancel()
+        defunctRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            self.startInternal(userInitiated: false, isDefunctRetry: true)
+        }
+    }
+
+    private static func isDefunctConnection(_ error: NWError) -> Bool {
+        if case .dns(let code) = error {
+            return code == -65569
+        }
+        return false
     }
 
     private func describe(_ error: NWError) -> String {

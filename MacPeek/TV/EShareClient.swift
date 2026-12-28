@@ -73,41 +73,54 @@ final class EShareClient {
         state = .connecting
         appsError = nil
 
-        if let host = target.host, !host.isEmpty {
-            resolvedHost = host
-            openControlAndHeartbeat(
-                host: host,
-                controlPort: target.controlPort,
-                bonjourEndpoint: target.endpoint,
-                serviceName: target.bonjourServiceName ?? target.displayName,
-                generation: activeGeneration,
-                onConnected: onConnected
-            )
+        // Always prefer the live Bonjour endpoint so DHCP IP changes after TV standby never strand us on a stale IP.
+        if let endpoint = target.endpoint {
+            resolveHost(from: endpoint, generation: activeGeneration) { [weak self] result in
+                guard let self, self.generation == activeGeneration else { return }
+                switch result {
+                case .success(let host):
+                    self.resolvedHost = host
+                    self.openControlAndHeartbeat(
+                        host: host,
+                        controlPort: target.controlPort,
+                        bonjourEndpoint: endpoint,
+                        serviceName: target.bonjourServiceName ?? target.displayName,
+                        generation: activeGeneration,
+                        onConnected: onConnected
+                    )
+                case .failure(let error):
+                    if let fallbackHost = target.host, !fallbackHost.isEmpty {
+                        self.resolvedHost = fallbackHost
+                        self.openControlAndHeartbeat(
+                            host: fallbackHost,
+                            controlPort: target.controlPort,
+                            bonjourEndpoint: endpoint,
+                            serviceName: target.bonjourServiceName ?? target.displayName,
+                            generation: activeGeneration,
+                            onConnected: onConnected
+                        )
+                    } else {
+                        self.state = .failed(error.localizedDescription)
+                    }
+                }
+            }
             return
         }
 
-        guard let endpoint = target.endpoint else {
+        guard let host = target.host, !host.isEmpty else {
             state = .failed("No TV address available. Add the TV's IP address manually.")
             return
         }
 
-        resolveHost(from: endpoint, generation: activeGeneration) { [weak self] result in
-            guard let self, self.generation == activeGeneration else { return }
-            switch result {
-            case .success(let host):
-                self.resolvedHost = host
-                self.openControlAndHeartbeat(
-                    host: host,
-                    controlPort: target.controlPort,
-                    bonjourEndpoint: endpoint,
-                    serviceName: target.bonjourServiceName ?? target.displayName,
-                    generation: activeGeneration,
-                    onConnected: onConnected
-                )
-            case .failure(let error):
-                self.state = .failed(error.localizedDescription)
-            }
-        }
+        resolvedHost = host
+        openControlAndHeartbeat(
+            host: host,
+            controlPort: target.controlPort,
+            bonjourEndpoint: nil,
+            serviceName: target.bonjourServiceName ?? target.displayName,
+            generation: activeGeneration,
+            onConnected: onConnected
+        )
     }
 
     func disconnect() {

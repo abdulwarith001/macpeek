@@ -5,10 +5,12 @@ import UIKit
 /// and smooth pixel-by-pixel two-finger scrolling.
 struct TrackpadView: View {
     let desktopSize: CGSize
+    let isKeyboardActive: Bool
     let onMoveDelta: (CGFloat, CGFloat) -> Void
     let onClick: (StreamMouseButton) -> Void
     let onButtonChange: (StreamMouseButton, Bool) -> Void
     let onPixelScroll: (CGFloat, CGFloat) -> Void
+    let onToggleKeyboard: () -> Void
 
     @State private var isDragging = false
 
@@ -66,6 +68,25 @@ struct TrackpadView: View {
                         onButtonChange(.left, holding)
                     }
                 )
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onToggleKeyboard()
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(isKeyboardActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.1))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                            )
+                        Image(systemName: isKeyboardActive ? "keyboard.chevron.compact.down" : "keyboard")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white.opacity(isKeyboardActive ? 1.0 : 0.85))
+                    }
+                }
+                .buttonStyle(.plain)
+                .frame(width: 48)
+                .accessibilityLabel(isKeyboardActive ? "Hide keyboard" : "Show keyboard")
                 TrackpadButton(
                     title: "Right",
                     onTap: {

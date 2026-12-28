@@ -261,6 +261,7 @@ struct RemoteSessionView: View {
     private var trackpadPanel: some View {
         TrackpadView(
             desktopSize: streamClient.desktopSize,
+            isKeyboardActive: keyboardActive,
             onMoveDelta: { dx, dy in
                 let next = cursorController.moveBy(dx: dx, dy: dy)
                 streamClient.sendPointerMove(x: Int(next.x), y: Int(next.y))
@@ -276,6 +277,9 @@ struct RemoteSessionView: View {
             onPixelScroll: { dx, dy in
                 let pt = cursorController.point
                 streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
+            },
+            onToggleKeyboard: {
+                keyboardActive.toggle()
             }
         )
     }
@@ -317,14 +321,20 @@ struct RemoteSessionView: View {
             .accessibilityLabel("Toggle modifier key bar")
 
             Button {
-                keyboardActive.toggle()
+                preferLandscape.toggle()
+                if preferLandscape {
+                    OrientationLock.apply(.landscape, preferred: .landscapeRight)
+                } else {
+                    OrientationLock.apply(.portrait, preferred: .portrait)
+                }
+                resetZoomToken += 1
             } label: {
-                Image(systemName: keyboardActive ? "keyboard.chevron.compact.down" : "keyboard")
+                Image(systemName: preferLandscape ? "iphone" : "iphone.landscape")
                     .font(.subheadline)
                     .frame(width: 34, height: 34)
-                    .background(keyboardActive ? AnyShapeStyle(.tint.opacity(0.28)) : AnyShapeStyle(.clear), in: Circle())
+                    .background(preferLandscape ? AnyShapeStyle(.tint.opacity(0.28)) : AnyShapeStyle(.clear), in: Circle())
             }
-            .accessibilityLabel("Toggle keyboard")
+            .accessibilityLabel(preferLandscape ? "Switch to Portrait" : "Switch to Landscape")
 
             if let onSwitchToTV {
                 Button {

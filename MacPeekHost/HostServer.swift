@@ -1,3 +1,4 @@
+import CoreAudio
 import CoreGraphics
 import Darwin
 import Foundation
@@ -13,6 +14,15 @@ struct PairedDeviceRecord: Identifiable, Codable, Equatable, Sendable {
     let name: String
     let key: Data
     let pairedAt: Date
+    let clientID: String?
+
+    init(id: String, name: String, key: Data, pairedAt: Date, clientID: String? = nil) {
+        self.id = id
+        self.name = name
+        self.key = key
+        self.pairedAt = pairedAt
+        self.clientID = clientID
+    }
 
     var credential: PairedCredential {
         PairedCredential(deviceID: id, key: key)
@@ -23,6 +33,7 @@ struct PairedDeviceRecord: Identifiable, Codable, Equatable, Sendable {
 @Observable
 final class HostServer {
     private static let keepAwakeDefaultsKey = "com.macpeek.host.keepAwake.v1"
+    private static let savedMuteDefaultsKey = "com.macpeek.host.savedOutputMute.v1"
     private static let maxFailedAttempts = 5
 
     private(set) var isListening = false
@@ -54,11 +65,14 @@ final class HostServer {
     @ObservationIgnored private var pinRotationTask: Task<Void, Never>?
     @ObservationIgnored private var lockStateTask: Task<Void, Never>?
     @ObservationIgnored private var isProcessingUnlock = false
+    @ObservationIgnored private var mutedOutputDeviceID: AudioDeviceID?
+    @ObservationIgnored private var savedOutputMuteState: UInt32?
 
     private let networkQueue = DispatchQueue(label: "com.macpeek.host.network", qos: .userInteractive)
 
     init() {
         pairedDevices = PairedDevicesKeychain.load()
+        restorePersistedMuteIfNeeded()
         keepMacAwake = UserDefaults.standard.bool(forKey: Self.keepAwakeDefaultsKey)
         if keepMacAwake {
             updateSleepAssertion(enabled: true)
@@ -294,7 +308,8 @@ final class HostServer {
                         id: UUID().uuidString,
                         name: request.deviceName,
                         key: StreamTLS.generateDeviceKey(),
-                        pairedAt: Date()
+                        pairedAt: Date(),
+                        clientID: request.clientID
                     )
                     await self?.registerPairedDevice(newRecord)
                     Self.send(StreamCodec.encodePairApproved(newRecord.credential), on: connection)
@@ -376,6 +391,12 @@ final class HostServer {
                     onFrame: { isKeyframe, ptsUS, avccData in
                         Self.send(
                             StreamCodec.encodeVideoFrame(isKeyframe: isKeyframe, ptsMicroseconds: ptsUS, avccData: avccData),
+                            on: connection
+                        )
+                    },
+                    onAudioFrame: { sampleRate, channels, pcmData in
+                        Self.send(
+                            StreamCodec.encodeAudioFrame(sampleRate: sampleRate, channels: channels, pcmData: pcmData),
                             on: connection
                         )
                     },
@@ -471,11 +492,24 @@ final class HostServer {
         guard let idx = pairedDevices.firstIndex(where: { $0.id == id }) else { return }
         let old = pairedDevices[idx]
         guard old.name != name else { return }
-        pairedDevices[idx] = PairedDeviceRecord(id: old.id, name: name, key: old.key, pairedAt: old.pairedAt)
+        pairedDevices[idx] = PairedDeviceRecord(
+            id: old.id,
+            name: name,
+            key: old.key,
+            pairedAt: old.pairedAt,
+            clientID: old.clientID
+        )
         PairedDevicesKeychain.save(pairedDevices)
     }
 
     private func registerPairedDevice(_ record: PairedDeviceRecord) {
+        if let incomingClientID = record.clientID, !incomingClientID.isEmpty {
+            let replacedIDs = Set(pairedDevices.filter { $0.clientID == incomingClientID }.map(\.id))
+            pairedDevices.removeAll(where: { replacedIDs.contains($0.id) })
+            if let activeID = connectedDeviceID, replacedIDs.contains(activeID) {
+                disconnectActiveClient()
+            }
+        }
         pairedDevices.append(record)
         PairedDevicesKeychain.save(pairedDevices)
         failedAuthAttempts = 0
@@ -627,6 +661,9 @@ final class HostServer {
     }
 
     private func handleClientMessage(type: StreamMessageType, payload: Data, streamer: ScreenStreamer, connection: NWConnection) {
+        // Ignore late packets from a connection that has already been replaced.
+        guard activeConnection === connection else { return }
+
         switch type {
         case .requestKeyframe:
             streamer.requestKeyframe()
@@ -676,6 +713,15 @@ final class HostServer {
 
         case .unlockMac:
             handleUnlockRequest(payload: payload, on: connection)
+
+        case .setAudioEnabled:
+            guard let cfg = StreamCodec.decodeSetAudioEnabled(payload) else { return }
+            streamer.setAudioEnabled(cfg.enabled)
+            if cfg.enabled && cfg.muteMacSpeakers {
+                muteDefaultMacOutputIfNeeded()
+            } else {
+                restoreDefaultMacOutputMuteIfNeeded()
+            }
 
         default:
             break
@@ -743,6 +789,7 @@ final class HostServer {
     }
 
     private func disconnectActiveClient() {
+        restoreDefaultMacOutputMuteIfNeeded()
         heldDragButton = nil
         isProcessingUnlock = false
         lockStateTask?.cancel()
@@ -766,6 +813,91 @@ final class HostServer {
         if isListening && !isLockedOut {
             statusMessage = "Waiting for iPhone on Wi-Fi…"
         }
+    }
+
+    private func muteDefaultMacOutputIfNeeded() {
+        guard mutedOutputDeviceID == nil,
+              let deviceID = Self.defaultOutputDeviceID(),
+              let currentMute = Self.getMuteState(deviceID: deviceID) else {
+            return
+        }
+        mutedOutputDeviceID = deviceID
+        savedOutputMuteState = currentMute
+        UserDefaults.standard.set(
+            ["deviceID": Int(deviceID), "originalMute": Int(currentMute)],
+            forKey: Self.savedMuteDefaultsKey
+        )
+        if currentMute == 0 {
+            _ = Self.setMuteState(deviceID: deviceID, muted: 1)
+        }
+    }
+
+    private func restoreDefaultMacOutputMuteIfNeeded() {
+        guard let deviceID = mutedOutputDeviceID,
+              let originalMute = savedOutputMuteState else {
+            UserDefaults.standard.removeObject(forKey: Self.savedMuteDefaultsKey)
+            return
+        }
+        _ = Self.setMuteState(deviceID: deviceID, muted: originalMute)
+        mutedOutputDeviceID = nil
+        savedOutputMuteState = nil
+        UserDefaults.standard.removeObject(forKey: Self.savedMuteDefaultsKey)
+    }
+
+    /// Recovers the Mac's original mute state on launch if a previous run crashed or was killed
+    /// while MacPeek was actively muting speakers.
+    private func restorePersistedMuteIfNeeded() {
+        guard let saved = UserDefaults.standard.dictionary(forKey: Self.savedMuteDefaultsKey),
+              let rawDeviceID = saved["deviceID"] as? Int,
+              let rawMute = saved["originalMute"] as? Int else {
+            return
+        }
+        _ = Self.setMuteState(deviceID: AudioDeviceID(rawDeviceID), muted: UInt32(rawMute))
+        UserDefaults.standard.removeObject(forKey: Self.savedMuteDefaultsKey)
+    }
+
+    nonisolated private static func defaultOutputDeviceID() -> AudioDeviceID? {
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        return (status == noErr && deviceID != 0) ? deviceID : nil
+    }
+
+    nonisolated private static func getMuteState(deviceID: AudioDeviceID) -> UInt32? {
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return nil }
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &muted)
+        return status == noErr ? muted : nil
+    }
+
+    nonisolated private static func setMuteState(deviceID: AudioDeviceID, muted: UInt32) -> Bool {
+        var value = muted
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return false }
+        return AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &value) == noErr
     }
 
     private func updateSleepAssertion(enabled: Bool) {

@@ -32,6 +32,50 @@ enum KeychainError: LocalizedError {
 enum KeychainStore {
     private static let service = "com.macpeek.pairing.credentials"
     private static let passwordService = "com.macpeek.unlock.passwords"
+    private static let clientIDService = "com.macpeek.device.identity"
+    private static let clientIDAccount = "clientID"
+    private static let clientIDLock = NSLock()
+
+    /// Stable per-device UUID stored in Keychain (`ThisDeviceOnly`) so re-pairing the same
+    /// iPhone replaces its existing entry on the Mac instead of creating duplicates.
+    static func persistentClientID() -> String {
+        clientIDLock.lock()
+        defer { clientIDLock.unlock() }
+
+        let readQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: clientIDService,
+            kSecAttrAccount as String: clientIDAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        if SecItemCopyMatching(readQuery as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data,
+           let existing = String(data: data, encoding: .utf8),
+           !existing.isEmpty {
+            return existing
+        }
+
+        let newID = UUID().uuidString
+        let data = Data(newID.utf8)
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: clientIDService,
+            kSecAttrAccount as String: clientIDAccount,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        if status == errSecDuplicateItem,
+           SecItemCopyMatching(readQuery as CFDictionary, &item) == errSecSuccess,
+           let existingData = item as? Data,
+           let existing = String(data: existingData, encoding: .utf8),
+           !existing.isEmpty {
+            return existing
+        }
+        return newID
+    }
 
     static func saveCredential(_ credential: PairedCredential, for macID: UUID) throws {
         let data = try JSONEncoder().encode(credential)

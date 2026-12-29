@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -26,6 +27,11 @@ struct RemoteSessionView: View {
     @State private var isMacLocked = false
     @State private var hasSavedUnlockPassword = false
     @State private var isUnlockingMac = false
+    @State private var macAudioEnabled = false
+    @State private var resumeAudioOnActive = false
+    @State private var showSettingsSheet = false
+    @AppStorage("com.macpeek.audio.muteMacSpeakers") private var muteMacSpeakers = true
+    @State private var audioPlayer = MacAudioPlayer()
 
     init(
         target: ActiveSessionTarget,
@@ -168,7 +174,8 @@ struct RemoteSessionView: View {
         .onDisappear {
             keyboardActive = false
             pausedInBackground = false
-            streamClient.disconnect(silent: true)
+            resumeAudioOnActive = false
+            disconnectReleasingAudioIfNeeded(silent: true)
             displayController.reset()
             OrientationLock.apply(.portrait, preferred: .portrait)
         }
@@ -176,9 +183,12 @@ struct RemoteSessionView: View {
             switch newPhase {
             case .background:
                 // Cleanly pause so MacPeekHost drops to 0% CPU while the app is suspended by iOS.
+                // Flush the unmute packet inside a brief background task so the Mac resumes playing
+                // immediately, and remember whether the iPhone was playing so it hands back on return.
+                resumeAudioOnActive = macAudioEnabled
                 pausedInBackground = true
                 keyboardActive = false
-                streamClient.disconnect(silent: true)
+                disconnectReleasingAudioIfNeeded(silent: true, useBackgroundTask: true)
                 displayController.reset()
             case .active:
                 guard pausedInBackground else { return }
@@ -196,10 +206,55 @@ struct RemoteSessionView: View {
                     if let id = target.savedMacID {
                         savedStore.markConnected(id: id)
                     }
+                    if resumeAudioOnActive {
+                        resumeAudioOnActive = false
+                        setMacAudioEnabled(true, showFeedback: false)
+                    }
                 }
             } else if case .failed(let message, let needsPIN) = newState, needsPIN {
+                resumeAudioOnActive = false
                 onPINFailure(message)
             }
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            SessionSettingsSheet(
+                hostName: target.displayName,
+                isConnected: isConnected,
+                preferLandscape: preferLandscape,
+                trackpadOnRight: $trackpadOnRight,
+                showKeyBar: $showKeyBar,
+                macAudioEnabled: macAudioEnabled,
+                muteMacSpeakers: muteMacSpeakers,
+                hasTVOption: onSwitchToTV != nil,
+                onSetLandscape: { landscape in
+                    setLandscape(landscape)
+                },
+                onFitScreen: {
+                    resetZoomToken += 1
+                },
+                onHideTopBar: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showToolbar = false
+                    }
+                },
+                onSetMacAudio: { enabled in
+                    setMacAudioEnabled(enabled, showFeedback: true)
+                },
+                onSetMuteMacSpeakers: { mute in
+                    muteMacSpeakers = mute
+                    if macAudioEnabled {
+                        streamClient.sendSetAudioEnabled(enabled: true, muteMacSpeakers: mute)
+                        showToast(mute ? "Mac speakers muted" : "Mac speakers unmuted")
+                    }
+                },
+                onSwitchToTV: onSwitchToTV.map { switchAction in
+                    {
+                        resumeAudioOnActive = false
+                        disconnectReleasingAudioIfNeeded(silent: false)
+                        switchAction()
+                    }
+                }
+            )
         }
     }
 
@@ -287,7 +342,8 @@ struct RemoteSessionView: View {
     private var topBar: some View {
         HStack(spacing: 10) {
             Button {
-                streamClient.disconnect()
+                resumeAudioOnActive = false
+                disconnectReleasingAudioIfNeeded(silent: false)
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
@@ -309,98 +365,25 @@ struct RemoteSessionView: View {
             Spacer(minLength: 4)
 
             Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    showKeyBar.toggle()
-                }
+                toggleMacAudio()
             } label: {
-                Image(systemName: "command")
-                    .font(.subheadline.weight(.semibold))
+                Image(systemName: macAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                    .font(.subheadline)
                     .frame(width: 34, height: 34)
-                    .background(showKeyBar ? AnyShapeStyle(.tint.opacity(0.28)) : AnyShapeStyle(.clear), in: Circle())
+                    .background(macAudioEnabled ? AnyShapeStyle(.tint.opacity(0.28)) : AnyShapeStyle(.clear), in: Circle())
             }
-            .accessibilityLabel("Toggle modifier key bar")
+            .disabled(!isConnected)
+            .opacity(isConnected ? 1 : 0.45)
+            .accessibilityLabel(macAudioEnabled ? "Mute Mac audio" : "Stream Mac audio")
 
             Button {
-                preferLandscape.toggle()
-                if preferLandscape {
-                    OrientationLock.apply(.landscape, preferred: .landscapeRight)
-                } else {
-                    OrientationLock.apply(.portrait, preferred: .portrait)
-                }
-                resetZoomToken += 1
+                showSettingsSheet = true
             } label: {
-                Image(systemName: preferLandscape ? "iphone" : "iphone.landscape")
-                    .font(.subheadline)
-                    .frame(width: 34, height: 34)
-                    .background(preferLandscape ? AnyShapeStyle(.tint.opacity(0.28)) : AnyShapeStyle(.clear), in: Circle())
-            }
-            .accessibilityLabel(preferLandscape ? "Switch to Portrait" : "Switch to Landscape")
-
-            if let onSwitchToTV {
-                Button {
-                    streamClient.disconnect()
-                    onSwitchToTV()
-                } label: {
-                    Image(systemName: "tv")
-                        .font(.subheadline)
-                        .frame(width: 34, height: 34)
-                }
-                .accessibilityLabel("Switch to TV Remote")
-            }
-
-            Menu {
-                Button {
-                    resetZoomToken += 1
-                } label: {
-                    Label("Fit Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                }
-
-                if preferLandscape {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            trackpadOnRight.toggle()
-                        }
-                    } label: {
-                        Label(
-                            trackpadOnRight ? "Move Trackpad to Left" : "Move Trackpad to Right",
-                            systemImage: "rectangle.lefthalf.inset.filled.arrow.left"
-                        )
-                    }
-                }
-
-                Button {
-                    preferLandscape.toggle()
-                    if preferLandscape {
-                        OrientationLock.apply(.landscape, preferred: .landscapeRight)
-                    } else {
-                        OrientationLock.apply(.portrait, preferred: .portrait)
-                    }
-                    resetZoomToken += 1
-                } label: {
-                    Label(
-                        preferLandscape ? "Switch to Portrait" : "Switch to Landscape",
-                        systemImage: "rotate.right"
-                    )
-                }
-
-                Button {
-                    showKeyBar.toggle()
-                } label: {
-                    Label(showKeyBar ? "Hide Key Bar" : "Show Key Bar", systemImage: "rectangle.bottomhalf.inset.filled")
-                }
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showToolbar = false
-                    }
-                } label: {
-                    Label("Hide Top Bar", systemImage: "chevron.up")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "gearshape")
                     .font(.subheadline)
                     .frame(width: 34, height: 34)
             }
+            .accessibilityLabel("Session settings")
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
@@ -517,10 +500,83 @@ struct RemoteSessionView: View {
                 }
             )
         }
+        streamClient.onAudioFrame = { [audioPlayer] sampleRate, channels, pcmData in
+            audioPlayer.enqueue(sampleRate: sampleRate, channels: channels, pcmData: pcmData)
+        }
         if let endpoint = target.endpoint {
             streamClient.connect(endpoint: endpoint, authMode: target.authMode)
         } else if let host = target.host {
             streamClient.connect(host: host, port: target.port, authMode: target.authMode)
+        }
+    }
+
+    private func setLandscape(_ landscape: Bool) {
+        preferLandscape = landscape
+        if landscape {
+            OrientationLock.apply(.landscape, preferred: .landscapeRight)
+        } else {
+            OrientationLock.apply(.portrait, preferred: .portrait)
+        }
+        resetZoomToken += 1
+    }
+
+    private func toggleMacAudio() {
+        guard isConnected else { return }
+        setMacAudioEnabled(!macAudioEnabled, showFeedback: true)
+    }
+
+    private func setMacAudioEnabled(_ enabled: Bool, showFeedback: Bool) {
+        if enabled {
+            guard isConnected else { return }
+            macAudioEnabled = true
+            audioPlayer.start()
+            streamClient.sendSetAudioEnabled(enabled: true, muteMacSpeakers: muteMacSpeakers)
+            if showFeedback {
+                showToast(muteMacSpeakers ? "Mac audio on (Mac muted)" : "Mac audio on")
+            }
+        } else {
+            stopMacAudio(notifyHost: true)
+            if showFeedback {
+                showToast("Mac audio off")
+            }
+        }
+    }
+
+    private func stopMacAudio(notifyHost: Bool) {
+        let wasEnabled = macAudioEnabled
+        macAudioEnabled = false
+        audioPlayer.stop()
+        if notifyHost && wasEnabled {
+            streamClient.sendSetAudioEnabled(enabled: false, muteMacSpeakers: false)
+        }
+    }
+
+    private func disconnectReleasingAudioIfNeeded(silent: Bool, useBackgroundTask: Bool = false) {
+        let wasEnabled = macAudioEnabled
+        macAudioEnabled = false
+        audioPlayer.stop()
+
+        guard wasEnabled else {
+            streamClient.disconnect(silent: silent)
+            return
+        }
+
+        if useBackgroundTask {
+            var taskID: UIBackgroundTaskIdentifier = .invalid
+            let endTask = {
+                if taskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(taskID)
+                    taskID = .invalid
+                }
+            }
+            taskID = UIApplication.shared.beginBackgroundTask(withName: "MacPeekReleaseAudio") {
+                endTask()
+            }
+            streamClient.disconnectAfterDisablingAudio(silent: silent) {
+                endTask()
+            }
+        } else {
+            streamClient.disconnectAfterDisablingAudio(silent: silent)
         }
     }
 
@@ -580,5 +636,249 @@ struct RemoteSessionView: View {
                 }
             }
         }
+    }
+}
+
+/// Low-latency PCM audio player for Mac → iPhone audio streaming.
+/// Uses `AVAudioEngine` + `AVAudioPlayerNode` with zero third-party dependencies.
+private final class MacAudioPlayer {
+    private let queue = DispatchQueue(label: "com.macpeek.audio.player", qos: .userInteractive)
+    private var engine: AVAudioEngine?
+    private var playerNode: AVAudioPlayerNode?
+    private var configuredSampleRate: UInt32 = 0
+    private var configuredChannels: UInt8 = 0
+    private var pendingBuffers = 0
+    private let maxPendingBuffers = 8 // ~160 ms cap so audio never drifts behind video
+
+    func start() {
+        queue.async { [weak self] in
+            self?.activateSession()
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.playerNode?.stop()
+            self.engine?.stop()
+            self.playerNode = nil
+            self.engine = nil
+            self.configuredSampleRate = 0
+            self.configuredChannels = 0
+            self.pendingBuffers = 0
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+    }
+
+    func enqueue(sampleRate: UInt32, channels: UInt8, pcmData: Data) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.engine == nil || self.configuredSampleRate != sampleRate || self.configuredChannels != channels {
+                self.configureEngine(sampleRate: sampleRate, channels: channels)
+            }
+            guard let player = self.playerNode,
+                  let engine = self.engine,
+                  engine.isRunning,
+                  self.pendingBuffers < self.maxPendingBuffers else {
+                return
+            }
+
+            let chCount = Int(channels)
+            let bytesPerFrame = chCount * MemoryLayout<Int16>.size
+            guard bytesPerFrame > 0, pcmData.count % bytesPerFrame == 0 else { return }
+            let frameCount = AVAudioFrameCount(pcmData.count / bytesPerFrame)
+            guard frameCount > 0,
+                  let floatFormat = AVAudioFormat(
+                      commonFormat: .pcmFormatFloat32,
+                      sampleRate: Double(sampleRate),
+                      channels: AVAudioChannelCount(chCount),
+                      interleaved: false
+                  ),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: floatFormat, frameCapacity: frameCount),
+                  let channelData = buffer.floatChannelData else {
+                return
+            }
+
+            buffer.frameLength = frameCount
+            let invScale: Float = 1.0 / Float(Int16.max)
+            pcmData.withUnsafeBytes { raw in
+                let samples = raw.bindMemory(to: Int16.self)
+                let count = Int(frameCount)
+                if chCount == 2 {
+                    let left = channelData[0]
+                    let right = channelData[1]
+                    for i in 0..<count {
+                        left[i] = Float(samples[i * 2]) * invScale
+                        right[i] = Float(samples[i * 2 + 1]) * invScale
+                    }
+                } else {
+                    let mono = channelData[0]
+                    for i in 0..<count {
+                        mono[i] = Float(samples[i]) * invScale
+                    }
+                }
+            }
+
+            self.pendingBuffers += 1
+            player.scheduleBuffer(buffer) { [weak self] in
+                self?.queue.async { [weak self] in
+                    guard let self else { return }
+                    self.pendingBuffers = max(0, self.pendingBuffers - 1)
+                }
+            }
+            if !player.isPlaying {
+                player.play()
+            }
+        }
+    }
+
+    private func activateSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setPreferredIOBufferDuration(0.015)
+        try? session.setActive(true)
+    }
+
+    private func configureEngine(sampleRate: UInt32, channels: UInt8) {
+        playerNode?.stop()
+        engine?.stop()
+        pendingBuffers = 0
+
+        activateSession()
+
+        let newEngine = AVAudioEngine()
+        let node = AVAudioPlayerNode()
+        newEngine.attach(node)
+
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: Double(sampleRate),
+            channels: AVAudioChannelCount(channels),
+            interleaved: false
+        ) else {
+            return
+        }
+
+        newEngine.connect(node, to: newEngine.mainMixerNode, format: format)
+        newEngine.prepare()
+        do {
+            try newEngine.start()
+            node.play()
+            engine = newEngine
+            playerNode = node
+            configuredSampleRate = sampleRate
+            configuredChannels = channels
+        } catch {
+            engine = nil
+            playerNode = nil
+        }
+    }
+}
+
+private struct SessionSettingsSheet: View {
+    let hostName: String
+    let isConnected: Bool
+    let preferLandscape: Bool
+    @Binding var trackpadOnRight: Bool
+    @Binding var showKeyBar: Bool
+    let macAudioEnabled: Bool
+    let muteMacSpeakers: Bool
+    let hasTVOption: Bool
+    let onSetLandscape: (Bool) -> Void
+    let onFitScreen: () -> Void
+    let onHideTopBar: () -> Void
+    let onSetMacAudio: (Bool) -> Void
+    let onSetMuteMacSpeakers: (Bool) -> Void
+    let onSwitchToTV: (() -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Display") {
+                    Toggle(
+                        isOn: Binding(
+                            get: { preferLandscape },
+                            set: { onSetLandscape($0) }
+                        )
+                    ) {
+                        Label("Landscape Mode", systemImage: "iphone.landscape")
+                    }
+
+                    if preferLandscape {
+                        Picker(selection: $trackpadOnRight) {
+                            Text("Left").tag(false)
+                            Text("Right").tag(true)
+                        } label: {
+                            Label("Trackpad Side", systemImage: "rectangle.lefthalf.inset.filled")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    Button {
+                        onFitScreen()
+                        dismiss()
+                    } label: {
+                        Label("Fit Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+
+                    Button {
+                        dismiss()
+                        onHideTopBar()
+                    } label: {
+                        Label("Hide Top Bar", systemImage: "chevron.up")
+                    }
+                }
+
+                Section("Audio") {
+                    Toggle(
+                        isOn: Binding(
+                            get: { macAudioEnabled },
+                            set: { onSetMacAudio($0) }
+                        )
+                    ) {
+                        Label("Stream Mac Audio", systemImage: macAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                    }
+                    .disabled(!isConnected)
+
+                    Toggle(
+                        isOn: Binding(
+                            get: { muteMacSpeakers },
+                            set: { onSetMuteMacSpeakers($0) }
+                        )
+                    ) {
+                        Label("Mute Mac Speakers", systemImage: "speaker.slash.fill")
+                    }
+                }
+
+                Section("Controls") {
+                    Toggle(isOn: $showKeyBar) {
+                        Label("Modifier Key Bar", systemImage: "command")
+                    }
+
+                    if hasTVOption, let onSwitchToTV {
+                        Button {
+                            dismiss()
+                            onSwitchToTV()
+                        } label: {
+                            Label("Switch to TV Remote", systemImage: "tv")
+                        }
+                    }
+                }
+            }
+            .navigationTitle(hostName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
     }
 }

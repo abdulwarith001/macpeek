@@ -15,6 +15,7 @@ final class StreamClient {
     @ObservationIgnored var onWakeAddresses: (([String]) -> Void)?
     @ObservationIgnored var onVideoConfig: ((Data, Data) -> Void)?
     @ObservationIgnored var onVideoFrame: ((Bool, UInt64, Data) -> Void)?
+    @ObservationIgnored var onAudioFrame: ((UInt32, UInt8, Data) -> Void)?
     @ObservationIgnored var onLockStateChange: ((Bool) -> Void)?
     @ObservationIgnored var onUnlockResult: ((Bool, String) -> Void)?
 
@@ -54,7 +55,14 @@ final class StreamClient {
 
                 switch authMode {
                 case .pairing(let pin, let deviceName):
-                    Self.send(StreamCodec.encodePairRequest(pin: pin, deviceName: deviceName), on: conn)
+                    Self.send(
+                        StreamCodec.encodePairRequest(
+                            pin: pin,
+                            deviceName: deviceName,
+                            clientID: KeychainStore.persistentClientID()
+                        ),
+                        on: conn
+                    )
                 case .device(let credential):
                     Self.send(StreamCodec.encodeDeviceAuth(deviceID: credential.deviceID, deviceName: DeviceModelName.current), on: conn)
                 }
@@ -138,6 +146,13 @@ final class StreamClient {
                         let avcc = Data(payload[(s + 9)..<payload.endIndex])
                         await MainActor.run { [weak self] in
                             self?.onVideoFrame?(isKeyframe, ptsUS, avcc)
+                        }
+
+                    case .audioFrame:
+                        if let audio = StreamCodec.decodeAudioFrame(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.onAudioFrame?(audio.sampleRate, audio.channels, audio.pcmData)
+                            }
                         }
 
                     case .error:
@@ -231,7 +246,14 @@ final class StreamClient {
 
         do {
             try await waitForReady(connection: conn, queue: queue, timeoutSeconds: 6.0)
-            send(StreamCodec.encodePairRequest(pin: pin, deviceName: deviceName), on: conn)
+            send(
+                StreamCodec.encodePairRequest(
+                    pin: pin,
+                    deviceName: deviceName,
+                    clientID: KeychainStore.persistentClientID()
+                ),
+                on: conn
+            )
 
             while true {
                 let (typeRaw, payload) = try await reader.readPacket()
@@ -373,6 +395,64 @@ final class StreamClient {
             throw StreamError.connectionClosed
         }
         Self.send(StreamCodec.encodeUnlockMac(passwordData: passwordData), on: connection)
+    }
+
+    func sendSetAudioEnabled(enabled: Bool, muteMacSpeakers: Bool) {
+        guard let connection else { return }
+        Self.send(
+            StreamCodec.encodeSetAudioEnabled(enabled: enabled, muteMacSpeakers: muteMacSpeakers),
+            on: connection
+        )
+    }
+
+    /// Sends `setAudioEnabled(false)` and waits for it to flush (up to 350ms) before cancelling
+    /// the socket so the Mac unmutes immediately when MacPeek leaves the foreground or disconnects.
+    func disconnectAfterDisablingAudio(silent: Bool = true, completion: (@MainActor () -> Void)? = nil) {
+        receiveTask?.cancel()
+        receiveTask = nil
+        let conn = connection
+        connection = nil
+        pendingMove = nil
+        moveFlushScheduled = false
+        if !silent {
+            state = .disconnected(reason: nil)
+        }
+        guard let conn else {
+            completion?()
+            return
+        }
+
+        final class OnceGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var fired = false
+            private let action: () -> Void
+            init(_ action: @escaping () -> Void) { self.action = action }
+            func fire() {
+                lock.lock()
+                guard !fired else {
+                    lock.unlock()
+                    return
+                }
+                fired = true
+                lock.unlock()
+                action()
+            }
+        }
+
+        let finish = OnceGate {
+            conn.cancel()
+            Task { @MainActor in
+                completion?()
+            }
+        }
+
+        let packet = StreamCodec.encodeSetAudioEnabled(enabled: false, muteMacSpeakers: false)
+        conn.send(content: packet, completion: .contentProcessed { _ in
+            finish.fire()
+        })
+        networkQueue.asyncAfter(deadline: .now() + 0.35) {
+            finish.fire()
+        }
     }
 
     private nonisolated static func send(_ data: Data, on connection: NWConnection) {

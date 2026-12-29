@@ -1,17 +1,43 @@
 import AppKit
 import CoreImage.CIFilterBuiltins
+import Darwin
 import ServiceManagement
 import SwiftUI
 
+@MainActor
+final class MacPeekHostAppDelegate: NSObject, NSApplicationDelegate {
+    let server = HostServer()
+    private var signalSources: [DispatchSourceSignal] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.server.stop()
+                    NSApplication.shared.terminate(nil)
+                }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        server.stop()
+    }
+}
+
 @main
 struct MacPeekHostApp: App {
-    @State private var server = HostServer()
+    @NSApplicationDelegateAdaptor(MacPeekHostAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         MenuBarExtra {
-            HostMenuView(server: server)
+            HostMenuView(server: appDelegate.server)
         } label: {
-            Image(systemName: server.connectedClientName != nil ? "iphone.and.arrow.right.inward" : "macbook.and.iphone")
+            Image(systemName: appDelegate.server.connectedClientName != nil ? "iphone.and.arrow.right.inward" : "macbook.and.iphone")
         }
         .menuBarExtraStyle(.window)
     }

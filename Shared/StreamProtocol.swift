@@ -26,6 +26,7 @@ enum StreamMessageType: UInt8, Sendable {
     case keyEvent = 14
     case clipboardText = 15
     case unlockMac = 16
+    case setAudioEnabled = 17
 
     // Host -> Client
     case authResult = 100
@@ -37,6 +38,7 @@ enum StreamMessageType: UInt8, Sendable {
     case hostWakeInfo = 106
     case lockState = 107
     case unlockResult = 108
+    case audioFrame = 109
 }
 
 enum StreamMouseButton: UInt8, Sendable {
@@ -234,9 +236,17 @@ enum StreamCodec {
         return (id, name.isEmpty ? nil : name)
     }
 
-    static func encodePairRequest(pin: String, deviceName: String) -> Data {
+    static func encodePairRequest(pin: String, deviceName: String, clientID: String? = nil) -> Data {
         let pinBytes = Data(pin.utf8)
-        let nameBytes = Data(deviceName.utf8)
+        let trimmedClientID = clientID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nameField: String
+        if let trimmedClientID, !trimmedClientID.isEmpty {
+            let safeName = deviceName.replacingOccurrences(of: "\n", with: " ")
+            nameField = "\(safeName)\n\(trimmedClientID)"
+        } else {
+            nameField = deviceName
+        }
+        let nameBytes = Data(nameField.utf8)
         var data = Data(capacity: 1 + pinBytes.count + nameBytes.count)
         data.append(UInt8(min(255, pinBytes.count)))
         data.append(pinBytes.prefix(255))
@@ -244,14 +254,24 @@ enum StreamCodec {
         return encodePacket(type: .pairRequest, payload: data)
     }
 
-    static func decodePairRequest(_ payload: Data) -> (pin: String, deviceName: String)? {
+    static func decodePairRequest(_ payload: Data) -> (pin: String, deviceName: String, clientID: String?)? {
         guard payload.count >= 1 else { return nil }
         let s = payload.startIndex
         let pinLen = Int(payload[s])
         guard payload.count >= 1 + pinLen else { return nil }
         let pin = String(decoding: payload[(s + 1)..<(s + 1 + pinLen)], as: UTF8.self)
-        let name = String(decoding: payload[(s + 1 + pinLen)..<payload.endIndex], as: UTF8.self)
-        return (pin, name.isEmpty ? "iPhone" : name)
+        let rawMeta = String(decoding: payload[(s + 1 + pinLen)..<payload.endIndex], as: UTF8.self)
+        let parts = rawMeta.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let rawName = String(parts.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = rawName.isEmpty ? "iPhone" : rawName
+        let clientID: String?
+        if parts.count == 2 {
+            let trimmedID = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            clientID = trimmedID.isEmpty ? nil : String(trimmedID.prefix(128))
+        } else {
+            clientID = nil
+        }
+        return (pin, name, clientID)
     }
 
     static func encodePairApproved(_ credential: PairedCredential) -> Data {
@@ -414,6 +434,44 @@ enum StreamCodec {
         let ok = payload[payload.startIndex] != 0
         let message = String(decoding: payload.dropFirst(), as: UTF8.self)
         return (ok, message)
+    }
+
+    static func encodeSetAudioEnabled(enabled: Bool, muteMacSpeakers: Bool) -> Data {
+        encodePacket(
+            type: .setAudioEnabled,
+            payload: Data([enabled ? 1 : 0, muteMacSpeakers ? 1 : 0])
+        )
+    }
+
+    static func decodeSetAudioEnabled(_ payload: Data) -> (enabled: Bool, muteMacSpeakers: Bool)? {
+        guard payload.count >= 2 else { return nil }
+        let s = payload.startIndex
+        return (payload[s] != 0, payload[s + 1] != 0)
+    }
+
+    /// Codec byte `0` = interleaved 16-bit signed little-endian PCM.
+    static func encodeAudioFrame(sampleRate: UInt32, channels: UInt8, pcmData: Data) -> Data {
+        var data = Data(capacity: 6 + pcmData.count)
+        data.append(0) // codec: Int16 LE PCM
+        data.append(channels)
+        let srBE = sampleRate.bigEndian
+        withUnsafeBytes(of: srBE) { data.append(contentsOf: $0) }
+        data.append(pcmData)
+        return encodePacket(type: .audioFrame, payload: data)
+    }
+
+    static func decodeAudioFrame(_ payload: Data) -> (codec: UInt8, channels: UInt8, sampleRate: UInt32, pcmData: Data)? {
+        guard payload.count > 6 else { return nil }
+        let s = payload.startIndex
+        let codec = payload[s]
+        let channels = payload[s + 1]
+        let sampleRate = readUInt32BE(payload, at: 2)
+        guard codec == 0, channels >= 1, channels <= 2, sampleRate >= 8000, sampleRate <= 192000 else {
+            return nil
+        }
+        let pcm = Data(payload[(s + 6)..<payload.endIndex])
+        guard pcm.count % (Int(channels) * 2) == 0 else { return nil }
+        return (codec, channels, sampleRate, pcm)
     }
 
     static func encodeError(_ message: String) -> Data {

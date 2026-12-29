@@ -833,21 +833,41 @@ struct MacListView: View {
         credential: PairedCredential,
         rememberDevice: Bool
     ) {
-        let displayName = prompt.existingMac?.name ?? payload.name
-        let serviceName = prompt.existingMac != nil
-            ? prompt.existingMac?.bonjourServiceName
-            : (prompt.bonjourServiceName ?? payload.serviceName)
-        let effectiveHost = prompt.existingMac?.host ?? resolvedHost ?? prompt.host ?? payload.hosts.first ?? ""
+        let incomingServiceName = prompt.bonjourServiceName ?? payload.serviceName
+        let incomingHost = resolvedHost ?? prompt.host ?? payload.hosts.first ?? ""
+        let existingMatch = prompt.existingMac ?? matchingSavedMacForPairing(
+            name: payload.name,
+            serviceName: incomingServiceName,
+            host: incomingHost,
+            port: payload.port
+        )
+
+        let displayName = existingMatch?.name ?? payload.name
+        let serviceName = existingMatch?.bonjourServiceName ?? incomingServiceName
+        let effectiveHost = !incomingHost.isEmpty ? incomingHost : (existingMatch?.host ?? "")
         let effectivePort = payload.port
-        var savedID = prompt.existingMac?.id
+        var savedID = existingMatch?.id
 
         if rememberDevice {
-            let mac = prompt.existingMac ?? SavedMac(
-                name: displayName,
-                host: effectiveHost,
-                port: effectivePort,
-                bonjourServiceName: serviceName
-            )
+            let mac: SavedMac
+            if var existing = existingMatch {
+                existing.name = displayName
+                if !effectiveHost.isEmpty {
+                    existing.host = effectiveHost
+                }
+                existing.port = effectivePort
+                if let serviceName, !serviceName.isEmpty {
+                    existing.bonjourServiceName = serviceName
+                }
+                mac = existing
+            } else {
+                mac = SavedMac(
+                    name: displayName,
+                    host: effectiveHost,
+                    port: effectivePort,
+                    bonjourServiceName: serviceName
+                )
+            }
             savedStore.upsert(mac)
             savedID = mac.id
             do {
@@ -868,6 +888,37 @@ struct MacListView: View {
             saveDeviceAfterPairing: false,
             bonjourServiceName: serviceName
         )
+    }
+
+    private func matchingSavedMacForPairing(
+        name: String,
+        serviceName: String?,
+        host: String,
+        port: UInt16
+    ) -> SavedMac? {
+        if let serviceName, !serviceName.isEmpty,
+           let byService = savedStore.macs.first(where: {
+               guard let savedService = $0.bonjourServiceName, !savedService.isEmpty else { return false }
+               return savedService.caseInsensitiveCompare(serviceName) == .orderedSame
+           }) {
+            return byService
+        }
+
+        if !host.isEmpty,
+           let byHostPort = savedStore.macs.first(where: {
+               !$0.host.isEmpty && $0.host.caseInsensitiveCompare(host) == .orderedSame && $0.port == port
+           }) {
+            return byHostPort
+        }
+
+        return savedStore.macs.first(where: { saved in
+            guard saved.name.caseInsensitiveCompare(name) == .orderedSame else { return false }
+            guard let savedService = saved.bonjourServiceName, !savedService.isEmpty,
+                  let serviceName, !serviceName.isEmpty else {
+                return true
+            }
+            return savedService.caseInsensitiveCompare(serviceName) == .orderedSame
+        })
     }
 }
 

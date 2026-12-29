@@ -42,6 +42,17 @@ final class StreamProtocolTests: XCTestCase {
         let decodedReq = StreamCodec.decodePairRequest(reqPayload)
         XCTAssertEqual(decodedReq?.pin, "482910")
         XCTAssertEqual(decodedReq?.deviceName, "iPhone 12 Pro")
+        XCTAssertNil(decodedReq?.clientID)
+
+        let reqWithID = StreamCodec.encodePairRequest(
+            pin: "482910",
+            deviceName: "iPhone 12 Pro",
+            clientID: "client-uuid-abc"
+        )
+        let decodedWithID = StreamCodec.decodePairRequest(Data(reqWithID.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedWithID?.pin, "482910")
+        XCTAssertEqual(decodedWithID?.deviceName, "iPhone 12 Pro")
+        XCTAssertEqual(decodedWithID?.clientID, "client-uuid-abc")
 
         let key = StreamTLS.generateDeviceKey()
         XCTAssertEqual(key.count, StreamConstants.deviceKeyLength)
@@ -166,5 +177,27 @@ final class StreamProtocolTests: XCTestCase {
         XCTAssertEqual(DeviceModelName.friendlyName(for: "iPhone13,3"), "iPhone 12 Pro")
         XCTAssertEqual(DeviceModelName.friendlyName(for: "iPhone18,1"), "iPhone 17 Pro")
         XCTAssertEqual(DeviceModelName.friendlyName(for: "iPhone99,1"), "iPhone")
+    }
+
+    func testAudioControlAndFrameCodecs() {
+        let ctrl = StreamCodec.encodeSetAudioEnabled(enabled: true, muteMacSpeakers: true)
+        XCTAssertEqual(ctrl[0], StreamMessageType.setAudioEnabled.rawValue)
+        let decodedCtrl = StreamCodec.decodeSetAudioEnabled(Data(ctrl.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedCtrl?.enabled, true)
+        XCTAssertEqual(decodedCtrl?.muteMacSpeakers, true)
+        XCTAssertNil(StreamCodec.decodeSetAudioEnabled(Data([1])))
+
+        let pcm = Data([0x00, 0x00, 0xFF, 0x7F, 0x01, 0x80, 0x00, 0x00]) // 2 stereo Int16 frames
+        let frame = StreamCodec.encodeAudioFrame(sampleRate: 48000, channels: 2, pcmData: pcm)
+        XCTAssertEqual(frame[0], StreamMessageType.audioFrame.rawValue)
+        let decodedFrame = StreamCodec.decodeAudioFrame(Data(frame.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedFrame?.codec, 0)
+        XCTAssertEqual(decodedFrame?.channels, 2)
+        XCTAssertEqual(decodedFrame?.sampleRate, 48000)
+        XCTAssertEqual(decodedFrame?.pcmData, pcm)
+
+        // Reject misaligned PCM bytes
+        let badFrame = StreamCodec.encodeAudioFrame(sampleRate: 48000, channels: 2, pcmData: Data([0x01, 0x02]))
+        XCTAssertNil(StreamCodec.decodeAudioFrame(Data(badFrame.dropFirst(StreamConstants.headerSize))))
     }
 }

@@ -301,7 +301,8 @@ final class HostServer {
                     // Client immediately reconnects using its new 256-bit key.
                     return
                 } else if typeByte == StreamMessageType.auth.rawValue {
-                    let deviceID = String(decoding: payload, as: UTF8.self)
+                    let parsedAuth = StreamCodec.decodeDeviceAuth(payload)
+                    let deviceID = parsedAuth.deviceID
                     guard let matched = currentDevices.first(where: { Self.constantTimeEquals($0.id, deviceID) }) else {
                         Self.send(
                             StreamCodec.encodeAuthResult(ok: false, message: "Device is no longer paired. Scan the current QR code in MacPeek Host."),
@@ -312,9 +313,30 @@ final class HostServer {
                         return
                     }
                     await self?.recordAuthSuccess()
+
+                    // Hard block a second device while another phone holds the active session.
+                    if let activeOtherName = await self?.activeSessionOwnerName(excluding: matched.id) {
+                        Self.send(
+                            StreamCodec.encodeError("Your Mac is already connected to \(activeOtherName). Disconnect it first."),
+                            on: connection
+                        )
+                        connection.cancel()
+                        return
+                    }
+
+                    let resolvedName: String
+                    if let updatedName = parsedAuth.deviceName,
+                       matched.name == "iPhone" || matched.name == "iPad",
+                       updatedName != matched.name {
+                        await self?.updateDeviceName(id: matched.id, name: updatedName)
+                        resolvedName = updatedName
+                    } else {
+                        resolvedName = matched.name
+                    }
+
                     Self.send(StreamCodec.encodeAuthResult(ok: true), on: connection)
                     authenticatedDeviceID = matched.id
-                    authenticatedDeviceName = matched.name
+                    authenticatedDeviceName = resolvedName
                 } else {
                     Self.send(StreamCodec.encodeAuthResult(ok: false, message: "Expected pairing or auth packet."), on: connection)
                     connection.cancel()
@@ -380,8 +402,14 @@ final class HostServer {
                     connection.cancel()
                     return
                 }
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
+                let claimed = await MainActor.run { [weak self] () -> Bool in
+                    guard let self else { return false }
+                    // Re-check atomically in case another phone claimed the slot during capture startup.
+                    if let activeID = self.connectedDeviceID,
+                       self.activeConnection != nil,
+                       activeID != authenticatedDeviceID {
+                        return false
+                    }
                     self.disconnectActiveClient()
                     self.activeConnection = connection
                     self.activeStreamer = streamer
@@ -390,6 +418,17 @@ final class HostServer {
                     self.streamResolution = "\(dims.width)×\(dims.height) • 60 fps"
                     self.statusMessage = "Streaming to \(authenticatedDeviceName)"
                     self.lastError = nil
+                    return true
+                }
+                guard claimed else {
+                    await streamer.stop()
+                    let owner = await self?.activeSessionOwnerName(excluding: authenticatedDeviceID) ?? "another device"
+                    Self.send(
+                        StreamCodec.encodeError("Your Mac is already connected to \(owner). Disconnect it first."),
+                        on: connection
+                    )
+                    connection.cancel()
+                    return
                 }
 
                 Self.send(StreamCodec.encodeStreamInfo(width: dims.width, height: dims.height, hostName: hostName), on: connection)
@@ -419,6 +458,21 @@ final class HostServer {
                 }
             }
         }
+    }
+
+    private func activeSessionOwnerName(excluding deviceID: String) -> String? {
+        guard activeConnection != nil, let activeID = connectedDeviceID, activeID != deviceID else {
+            return nil
+        }
+        return connectedClientName ?? "another device"
+    }
+
+    private func updateDeviceName(id: String, name: String) {
+        guard let idx = pairedDevices.firstIndex(where: { $0.id == id }) else { return }
+        let old = pairedDevices[idx]
+        guard old.name != name else { return }
+        pairedDevices[idx] = PairedDeviceRecord(id: old.id, name: name, key: old.key, pairedAt: old.pairedAt)
+        PairedDevicesKeychain.save(pairedDevices)
     }
 
     private func registerPairedDevice(_ record: PairedDeviceRecord) {

@@ -89,7 +89,7 @@ final class EShareClient {
                         onConnected: onConnected
                     )
                 case .failure(let error):
-                    if let fallbackHost = target.host, !fallbackHost.isEmpty {
+                    if let fallbackHost = target.host.map(Self.sanitizeHost), !fallbackHost.isEmpty {
                         self.resolvedHost = fallbackHost
                         self.openControlAndHeartbeat(
                             host: fallbackHost,
@@ -107,10 +107,11 @@ final class EShareClient {
             return
         }
 
-        guard let host = target.host, !host.isEmpty else {
+        guard let rawHost = target.host, !rawHost.isEmpty else {
             state = .failed("No TV address available. Add the TV's IP address manually.")
             return
         }
+        let host = Self.sanitizeHost(rawHost)
 
         resolvedHost = host
         openControlAndHeartbeat(
@@ -431,7 +432,18 @@ final class EShareClient {
                         )))
                     }
                 }
-            case .waiting(let error), .failed(let error):
+            case .waiting(let error):
+                // Only fail immediately on permanent Local Network denial; wait out transient ENETDOWN / settling states.
+                guard Self.isPermissionDenied(error) else { return }
+                guard gate.enter() else { return }
+                timeout.cancel()
+                conn?.cancel()
+                DispatchQueue.main.async {
+                    guard let self, self.generation == activeGeneration else { return }
+                    self.resolverConnection = nil
+                    completion(.failure(error))
+                }
+            case .failed(let error):
                 guard gate.enter() else { return }
                 timeout.cancel()
                 conn?.cancel()
@@ -460,9 +472,10 @@ final class EShareClient {
             return
         }
 
+        let cleanHost = Self.sanitizeHost(host)
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
-        let conn = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
+        let conn = NWConnection(host: NWEndpoint.Host(cleanHost), port: port, using: parameters)
         controlConnection = conn
 
         let gate = OneShotGate()
@@ -472,7 +485,7 @@ final class EShareClient {
             DispatchQueue.main.async {
                 guard let self, self.generation == activeGeneration else { return }
                 self.controlConnection = nil
-                self.state = .failed("Couldn't reach TV at \(host):\(controlPort). Make sure the TV is awake and on the same Wi-Fi.")
+                self.state = .failed("Couldn't reach TV at \(cleanHost):\(controlPort). Make sure the TV is awake and on the same Wi-Fi.")
             }
         }
         timeoutWorkItem = timeout
@@ -486,7 +499,7 @@ final class EShareClient {
                     guard gate.enter() else { return }
                     self.timeoutWorkItem?.cancel()
                     self.timeoutWorkItem = nil
-                    let actualHost = Self.extractHost(from: conn?.currentPath?.remoteEndpoint) ?? host
+                    let actualHost = Self.extractHost(from: conn?.currentPath?.remoteEndpoint) ?? cleanHost
                     self.resolvedHost = actualHost
                     self.state = .connected
                     self.receiveBuffer.removeAll()
@@ -499,6 +512,8 @@ final class EShareClient {
                     self.startHeartbeat(host: actualHost, bonjourEndpoint: bonjourEndpoint, serviceName: serviceName, generation: activeGeneration)
                     onConnected?(actualHost)
                 case .waiting(let error):
+                    // Wait out transient ENETDOWN (50) while Wi-Fi/path settles; fail only on permission denial.
+                    guard Self.isPermissionDenied(error) else { return }
                     guard gate.enter() else { return }
                     self.timeoutWorkItem?.cancel()
                     self.timeoutWorkItem = nil
@@ -799,17 +814,31 @@ final class EShareClient {
             | (UInt32(bytes[offset + 3]) << 24)
     }
 
+    nonisolated private static func sanitizeHost(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let pct = trimmed.firstIndex(of: "%") else { return trimmed }
+        let base = String(trimmed[..<pct])
+        // Preserve interface scope for IPv6 link-local (fe80::...%en0), strip it from IPv4 (192.168.18.5%en0).
+        if base.lowercased().hasPrefix("fe80:") {
+            return trimmed
+        }
+        return base
+    }
+
+    nonisolated private static func isPermissionDenied(_ error: NWError) -> Bool {
+        if case .dns(let code) = error {
+            return code == -65570
+        }
+        return false
+    }
+
     nonisolated private static func extractHost(from endpoint: NWEndpoint?) -> String? {
         guard case .hostPort(let host, _) = endpoint else { return nil }
         switch host {
         case .ipv4(let addr):
-            return "\(addr)"
+            return sanitizeHost("\(addr)")
         case .ipv6(let addr):
-            let raw = "\(addr)"
-            if let pct = raw.firstIndex(of: "%") {
-                return String(raw[..<pct])
-            }
-            return raw
+            return sanitizeHost("\(addr)")
         case .name(let hostname, _):
             return hostname
         @unknown default:

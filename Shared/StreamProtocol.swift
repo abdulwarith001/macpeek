@@ -218,8 +218,20 @@ enum StreamCodec {
         return packet
     }
 
-    static func encodeDeviceAuth(deviceID: String) -> Data {
-        encodePacket(type: .auth, payload: Data(deviceID.utf8))
+    static func encodeDeviceAuth(deviceID: String, deviceName: String? = nil) -> Data {
+        if let name = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return encodePacket(type: .auth, payload: Data("\(deviceID)\n\(name)".utf8))
+        }
+        return encodePacket(type: .auth, payload: Data(deviceID.utf8))
+    }
+
+    static func decodeDeviceAuth(_ payload: Data) -> (deviceID: String, deviceName: String?) {
+        let raw = String(decoding: payload, as: UTF8.self)
+        let parts = raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let id = String(parts.first ?? "")
+        guard parts.count == 2 else { return (id, nil) }
+        let name = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (id, name.isEmpty ? nil : name)
     }
 
     static func encodePairRequest(pin: String, deviceName: String) -> Data {
@@ -595,4 +607,77 @@ enum StreamTLS {
             idDispatch as __DispatchData
         )
     }
+}
+
+/// Maps Apple `utsname` hardware identifiers (e.g. `iPhone13,3`) to readable model names
+/// without requiring the restricted `user-assigned-device-name` entitlement.
+enum DeviceModelName {
+    static var current: String {
+        let identifier = hardwareIdentifier()
+        return friendlyName(for: identifier)
+    }
+
+    static func hardwareIdentifier() -> String {
+        #if targetEnvironment(simulator)
+        if let sim = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"], !sim.isEmpty {
+            return sim
+        }
+        #endif
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        return withUnsafePointer(to: &systemInfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) {
+                String(cString: $0)
+            }
+        }
+    }
+
+    static func friendlyName(for identifier: String) -> String {
+        if let mapped = modelMap[identifier] {
+            return mapped
+        }
+        if identifier.hasPrefix("iPhone") { return "iPhone" }
+        if identifier.hasPrefix("iPad") { return "iPad" }
+        return identifier.isEmpty ? "iPhone" : identifier
+    }
+
+    private static let modelMap: [String: String] = [
+        // iPhone 11 series & SE 2
+        "iPhone12,1": "iPhone 11",
+        "iPhone12,3": "iPhone 11 Pro",
+        "iPhone12,5": "iPhone 11 Pro Max",
+        "iPhone12,8": "iPhone SE (2nd gen)",
+        // iPhone 12 series
+        "iPhone13,1": "iPhone 12 mini",
+        "iPhone13,2": "iPhone 12",
+        "iPhone13,3": "iPhone 12 Pro",
+        "iPhone13,4": "iPhone 12 Pro Max",
+        // iPhone 13 series & SE 3
+        "iPhone14,2": "iPhone 13 Pro",
+        "iPhone14,3": "iPhone 13 Pro Max",
+        "iPhone14,4": "iPhone 13 mini",
+        "iPhone14,5": "iPhone 13",
+        "iPhone14,6": "iPhone SE (3rd gen)",
+        // iPhone 14 series
+        "iPhone14,7": "iPhone 14",
+        "iPhone14,8": "iPhone 14 Plus",
+        "iPhone15,2": "iPhone 14 Pro",
+        "iPhone15,3": "iPhone 14 Pro Max",
+        // iPhone 15 series
+        "iPhone15,4": "iPhone 15",
+        "iPhone15,5": "iPhone 15 Plus",
+        "iPhone16,1": "iPhone 15 Pro",
+        "iPhone16,2": "iPhone 15 Pro Max",
+        // iPhone 16 series & 16e
+        "iPhone17,1": "iPhone 16 Pro",
+        "iPhone17,2": "iPhone 16 Pro Max",
+        "iPhone17,3": "iPhone 16",
+        "iPhone17,4": "iPhone 16 Plus",
+        "iPhone17,5": "iPhone 16e",
+        // iPhone 17 series
+        "iPhone18,1": "iPhone 17 Pro",
+        "iPhone18,2": "iPhone 17 Pro Max",
+        "iPhone18,3": "iPhone 17",
+        "iPhone18,4": "iPhone Air"
+    ]
 }

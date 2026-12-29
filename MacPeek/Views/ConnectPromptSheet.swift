@@ -234,7 +234,7 @@ struct ConnectPromptSheet: View {
             targetHost = payload.hosts.first
         }
 
-        let deviceName = UIDevice.current.name
+        let deviceName = DeviceModelName.current
         Task {
             do {
                 let credential = try await StreamClient.pair(

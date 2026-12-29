@@ -151,4 +151,20 @@ final class StreamProtocolTests: XCTestCase {
         XCTAssertEqual(decodedFail?.ok, false)
         XCTAssertEqual(decodedFail?.message, "Mac is already unlocked.")
     }
+
+    func testDeviceAuthAndModelName() {
+        let plain = StreamCodec.encodeDeviceAuth(deviceID: "dev-1")
+        let decodedPlain = StreamCodec.decodeDeviceAuth(Data(plain.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedPlain.deviceID, "dev-1")
+        XCTAssertNil(decodedPlain.deviceName)
+
+        let named = StreamCodec.encodeDeviceAuth(deviceID: "dev-2", deviceName: "iPhone 12 Pro")
+        let decodedNamed = StreamCodec.decodeDeviceAuth(Data(named.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedNamed.deviceID, "dev-2")
+        XCTAssertEqual(decodedNamed.deviceName, "iPhone 12 Pro")
+
+        XCTAssertEqual(DeviceModelName.friendlyName(for: "iPhone13,3"), "iPhone 12 Pro")
+        XCTAssertEqual(DeviceModelName.friendlyName(for: "iPhone18,1"), "iPhone 17 Pro")
+        XCTAssertEqual(DeviceModelName.friendlyName(for: "iPhone99,1"), "iPhone")
+    }
 }

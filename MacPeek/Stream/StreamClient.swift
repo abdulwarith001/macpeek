@@ -56,7 +56,7 @@ final class StreamClient {
                 case .pairing(let pin, let deviceName):
                     Self.send(StreamCodec.encodePairRequest(pin: pin, deviceName: deviceName), on: conn)
                 case .device(let credential):
-                    Self.send(StreamCodec.encodeDeviceAuth(deviceID: credential.deviceID), on: conn)
+                    Self.send(StreamCodec.encodeDeviceAuth(deviceID: credential.deviceID, deviceName: DeviceModelName.current), on: conn)
                 }
 
                 while !Task.isCancelled {

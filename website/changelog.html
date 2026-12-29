@@ -68,6 +68,26 @@
         </div>
         <div class="changelog-body">
           <div class="changelog-head">
+            <h2>Mac audio streaming, session settings &amp; pairing deduplication</h2>
+            <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/9fc1411" target="_blank" rel="noopener noreferrer">9fc1411</a>
+          </div>
+          <ul class="changelog-items" role="list">
+            <li><span class="cl-tag">New</span><span>Added low-latency <strong>Mac Audio → iPhone</strong> streaming (<code>ScreenCaptureKit</code> 48 kHz stereo PCM over TLS → <code>AVAudioEngine</code>) with an optional <strong>Mute Mac Speakers</strong> toggle that remembers your preference.</span></li>
+            <li><span class="cl-tag">New</span><span>Instant audio handoff: leaving MacPeek flushes the unmute command immediately so your Mac resumes playing right away, and returning automatically hands audio back to your iPhone if it was playing before.</span></li>
+            <li><span class="cl-tag">New</span><span>Cleaned up the remote session top bar (Disconnect, full Mac name, speaker toggle, and Settings) and added a native <strong>Session Settings</strong> sheet for Display, Audio, and Controls.</span></li>
+            <li><span class="cl-tag">Fix</span><span>Hardened Mac speaker mute recovery by persisting the original mute state while active and restoring it on quit, <code>SIGTERM</code>/<code>SIGINT</code>, and next launch if MacPeek Host is force-closed.</span></li>
+            <li><span class="cl-tag">Fix</span><span>Eliminated duplicate paired entries on both sides: re-pairing sends a persistent Keychain <code>clientID</code> so MacPeek Host replaces the existing device row, and re-scanning a QR code on iPhone reuses the matching saved Mac while preserving Wake-on-LAN MACs and saved Face ID unlock passwords.</span></li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="changelog-entry">
+        <div class="changelog-date-col">
+          <span class="changelog-dot" aria-hidden="true"></span>
+          <time datetime="2026-12-29">December 29, 2026</time>
+        </div>
+        <div class="changelog-body">
+          <div class="changelog-head">
             <h2>Device names, single-phone lock &amp; TV reconnect fix</h2>
             <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/0bc2f30" target="_blank" rel="noopener noreferrer">0bc2f30</a>
           </div>

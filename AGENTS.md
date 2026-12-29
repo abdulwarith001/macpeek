@@ -30,6 +30,7 @@ Then read [ARCHITECTURE.md](ARCHITECTURE.md) and [SETUP.md](SETUP.md) and walk t
 - **Explain before editing:** Explain any bundle ID, signing team, or code changes to the user before applying them.
 - **Keep `MacPeekHost` standalone:** Copy `MacPeekHost.app` to `/Applications/MacPeekHost.app` so it runs independently of Xcode.
 - **Clean up temporary DerivedData:** Use `/tmp/MacPeekDD` (or similar) and remove it after installing.
+- **Keep the changelog current:** Whenever shipping a user-facing feature, security change, or notable fix, add a concise entry (date, short summary, and commit link if pushed) to `website/changelog.html`.
 
 ## Key Commands (Reference)
 - **Run unit tests (iOS Simulator — pick any installed iPhone from `xcrun simctl list devices available`):**

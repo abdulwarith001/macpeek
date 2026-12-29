@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem('color-scheme');
+      if (saved === 'light' || saved === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch {}
+  </script>
+  <title>Changelog — MacPeek</title>
+  <meta name="description" content="Release history and updates for MacPeek, MacPeek Host, and MacPeekTV.">
+  <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0c10" media="(prefers-color-scheme: dark)">
+  <meta property="og:title" content="Changelog — MacPeek">
+  <meta property="og:description" content="What's new in MacPeek, MacPeek Host, and MacPeekTV.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://macpeek.enigmare.xyz/changelog">
+  <meta property="og:image" content="https://macpeek.enigmare.xyz/assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Changelog — MacPeek">
+  <meta name="twitter:description" content="What's new in MacPeek, MacPeek Host, and MacPeekTV.">
+  <meta name="twitter:image" content="https://macpeek.enigmare.xyz/assets/og.png">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geom:wght@300..900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=17">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header is-scrolled">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="MacPeek home">
+        <img src="assets/icon.png" alt="" width="24" height="24" class="brand-icon">
+        <span>MacPeek</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/">← Back to MacPeek</a>
+        <a href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer" class="nav-ext">GitHub <span aria-hidden="true">↗</span></a>
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="sr-only theme-action-dark">Switch to dark mode</span>
+          <span class="sr-only theme-action-light">Switch to light mode</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container changelog-wrap">
+    <div class="changelog-intro">
+      <h1>Changelog</h1>
+      <p>Every update shipped to MacPeek, MacPeek Host, and MacPeekTV — straight from daily use.</p>
+    </div>
+
+    <div class="changelog-list">
+      <article class="changelog-entry is-latest">
+        <div class="changelog-date-col">
+          <span class="changelog-dot" aria-hidden="true"></span>
+          <time datetime="2026-12-29">December 29, 2026</time>
+        </div>
+        <div class="changelog-body">
+          <div class="changelog-head">
+            <h2>Device names, single-phone lock &amp; TV reconnect fix</h2>
+            <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/0bc2f30" target="_blank" rel="noopener noreferrer">0bc2f30</a>
+          </div>
+          <ul class="changelog-items" role="list">
+            <li><span class="cl-tag">New</span><span>MacPeek Host now displays real hardware model names (for example, <strong>iPhone 12 Pro</strong>) instead of generic “iPhone” using <code>uname()</code>, and auto-upgrades existing records on reconnect.</span></li>
+            <li><span class="cl-tag">Security</span><span>Hard-blocks a second phone from connecting or taking over while another phone holds the active session. Multiple phones can still stay paired, and your active phone can reclaim its own stale socket after a Wi-Fi blip.</span></li>
+            <li><span class="cl-tag">Fix</span><span>EShare TV client now waits out transient <code>ENETDOWN (50)</code> states while Wi-Fi settles and sanitizes interface-scoped IPv4 suffixes (while preserving scope on link-local IPv6).</span></li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="changelog-entry">
+        <div class="changelog-date-col">
+          <span class="changelog-dot" aria-hidden="true"></span>
+          <time datetime="2026-12-28">December 28, 2026</time>
+        </div>
+        <div class="changelog-body">
+          <div class="changelog-head">
+            <h2>QR pairing, Face ID Mac Unlock &amp; smoother controls</h2>
+            <div class="changelog-commits">
+              <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/b4e9467" target="_blank" rel="noopener noreferrer">b4e9467</a>
+              <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/87f8179" target="_blank" rel="noopener noreferrer">87f8179</a>
+              <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/aadf0c5" target="_blank" rel="noopener noreferrer">aadf0c5</a>
+            </div>
+          </div>
+          <ul class="changelog-items" role="list">
+            <li><span class="cl-tag">Security</span><span>Switched Mac pairing from a 6-digit PIN to an on-demand <strong>QR code</strong> carrying a 128-bit one-time token. Hidden behind <strong>Pair New Device</strong> in a clean in-place popover view, pairing stays disabled until opened and closes automatically after connecting.</span></li>
+            <li><span class="cl-tag">New</span><span>Added opt-in <strong>Face ID Mac Unlock</strong>. Save your Mac login password strictly on your iPhone in the hardware Keychain (<code>WhenPasscodeSetThisDeviceOnly</code> + <code>.biometryCurrentSet</code>). MacPeek Host verifies macOS is actually locked (<code>CGSSessionScreenIsLocked</code>), injects direct keystrokes over TLS (never clipboard), and wipes temporary buffers.</span></li>
+            <li><span class="cl-tag">New</span><span>Pressing <strong>Return</strong> sends the key to your Mac and dismisses the iPhone keyboard. Tapping anywhere on the desktop view while typing also dismisses it smoothly without blocking the trackpad.</span></li>
+            <li><span class="cl-tag">New</span><span>Moved the keyboard toggle to a compact button between <strong>Left</strong> and <strong>Right</strong> under the trackpad, and added a <strong>Portrait / Landscape</strong> toggle to the top bar.</span></li>
+            <li><span class="cl-tag">Fix</span><span>Cleared stale Bonjour discovery results on stop/error/refresh, added automatic recovery for <code>DNS -65569</code>, added <code>NWPathMonitor</code> + fast TV TCP reachability probes, and made TV connections prefer live Bonjour endpoints so DHCP IP changes reconnect cleanly.</span></li>
+          </ul>
+          <p class="changelog-note">Also confirmed MacPeek works completely offline with zero internet and zero router over Apple’s peer-to-peer Wi-Fi (AWDL) — still encrypted end-to-end with TLS 1.2 <code>ECDHE-PSK</code>.</p>
+        </div>
+      </article>
+
+      <article class="changelog-entry">
+        <div class="changelog-date-col">
+          <span class="changelog-dot" aria-hidden="true"></span>
+          <time datetime="2026-12-26">December 26, 2026</time>
+        </div>
+        <div class="changelog-body">
+          <div class="changelog-head">
+            <h2>Initial public release</h2>
+            <div class="changelog-commits">
+              <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/21f5f18" target="_blank" rel="noopener noreferrer">21f5f18</a>
+              <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/d029399" target="_blank" rel="noopener noreferrer">d029399</a>
+            </div>
+          </div>
+          <ul class="changelog-items" role="list">
+            <li><span class="cl-tag">Release</span><span>Launched <strong>MacPeek</strong> (iOS 17+), <strong>MacPeek Host</strong> (macOS 14+), and optional <strong>MacPeekTV</strong> (pure-Java Android helper APK) — pure native code, zero third-party dependencies, MIT licensed.</span></li>
+            <li><span class="cl-tag">Release</span><span>60 fps H.264 mirroring (<code>ScreenCaptureKit</code> + <code>VideoToolbox</code>), velocity-scaled trackpad, modifier key bar, automatic display wake, Wake-on-LAN, Face ID App Lock, and optional EShare TV remote.</span></li>
+            <li><span class="cl-tag">Release</span><span>Published landing site at <strong>macpeek.enigmare.xyz</strong> with minimalist Open Graph preview card and agent-first setup prompts.</span></li>
+          </ul>
+        </div>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer container">
+    <div class="footer-row">
+      <div class="footer-brand">
+        <img src="assets/icon.png" alt="" width="20" height="20" class="brand-icon">
+        <span>MacPeek — strictly local, zero dependencies.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="changelog.html" aria-current="page">Changelog</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="https://github.com/abdulwarith001/macpeek/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const colorMeta = document.querySelector('meta[name="color-scheme"]');
+    const themeToggle = document.getElementById('theme-toggle');
+    const systemDarkMQ = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function currentScheme() {
+      const val = colorMeta?.content;
+      if (val === 'dark' || val === 'light') return val;
+      return systemDarkMQ.matches ? 'dark' : 'light';
+    }
+
+    themeToggle?.addEventListener('click', () => {
+      const next = currentScheme() === 'dark' ? 'light' : 'dark';
+      const sys = systemDarkMQ.matches ? 'dark' : 'light';
+      try {
+        if (next === sys) {
+          localStorage.removeItem('color-scheme');
+          colorMeta.content = 'light dark';
+        } else {
+          localStorage.setItem('color-scheme', next);
+          colorMeta.content = next;
+        }
+      } catch {
+        colorMeta.content = next === sys ? 'light dark' : next;
+      }
+    });
+  </script>
+</body>
+</html>

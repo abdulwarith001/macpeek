@@ -1,6 +1,42 @@
 import AVFoundation
+import Photos
+import PhotosUI
+import QuickLook
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+enum SessionOrientationMode: String, CaseIterable, Identifiable {
+    case auto
+    case portrait
+    case landscape
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "Auto"
+        case .portrait: return "Portrait"
+        case .landscape: return "Landscape"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto: return "Rotates automatically with your phone."
+        case .portrait: return "Stays locked upright."
+        case .landscape: return "Stays locked sideways."
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .auto: return "rotate.right"
+        case .portrait: return "iphone"
+        case .landscape: return "iphone.landscape"
+        }
+    }
+}
 
 struct RemoteSessionView: View {
     let target: ActiveSessionTarget
@@ -21,7 +57,9 @@ struct RemoteSessionView: View {
     @State private var activeModifiers = ActiveModifiers()
     @State private var statusBanner: String?
     @State private var didMarkConnected = false
-    @State private var preferLandscape = false
+    @State private var hasRenderedFirstFrame = false
+    @State private var isCurrentlyLandscape = false
+    @AppStorage("com.macpeek.display.orientationMode") private var orientationModeRaw = SessionOrientationMode.auto.rawValue
     @State private var trackpadOnRight = true
     @State private var pausedInBackground = false
     @State private var isMacLocked = false
@@ -30,7 +68,13 @@ struct RemoteSessionView: View {
     @State private var macAudioEnabled = false
     @State private var resumeAudioOnActive = false
     @State private var showSettingsSheet = false
+    @State private var showShutterFlash = false
     @AppStorage("com.macpeek.audio.muteMacSpeakers") private var muteMacSpeakers = true
+    @AppStorage("com.macpeek.transfer.destinationPath") private var sendDestinationPath = "Downloads"
+    @State private var transferProgress: (label: String, name: String, progress: Double)?
+    @State private var isSendingFile = false
+    @State private var activeTransferTask: Task<Void, Never>?
+    @State private var sharedFileItem: SharedFileItem?
     @State private var audioPlayer = MacAudioPlayer()
 
     init(
@@ -41,6 +85,10 @@ struct RemoteSessionView: View {
         self.target = target
         self.onPINFailure = onPINFailure
         self.onSwitchToTV = onSwitchToTV
+    }
+
+    private var orientationMode: SessionOrientationMode {
+        SessionOrientationMode(rawValue: orientationModeRaw) ?? .auto
     }
 
     private var isConnected: Bool {
@@ -62,33 +110,48 @@ struct RemoteSessionView: View {
 
                 GeometryReader { geo in
                     let isWide = geo.size.width > geo.size.height
-                    if isConnected {
-                        if isWide {
-                            HStack(spacing: 0) {
-                                if !trackpadOnRight {
-                                    trackpadPanel
-                                        .frame(width: min(max(geo.size.width * 0.27, 175), 240))
-                                    Divider().overlay(Color.white.opacity(0.12))
-                                }
+                    let totalW = geo.size.width
+                    let totalH = geo.size.height
+                    let dividerSize: CGFloat = 1
+                    let padW = min(max(totalW * 0.27, 175), 240)
+                    let padH = min(max(totalH * 0.34, 210), 290)
+                    let deskW = isConnected && isWide ? max(0, totalW - padW - dividerSize) : totalW
+                    let deskH = isConnected && !isWide ? max(0, totalH - padH - dividerSize) : totalH
+                    let deskX: CGFloat = (isConnected && isWide && !trackpadOnRight) ? (padW + dividerSize) : 0
+                    let padX: CGFloat = isWide ? (trackpadOnRight ? (deskW + dividerSize) : 0) : 0
+                    let padY: CGFloat = isWide ? 0 : (deskH + dividerSize)
+                    let divX: CGFloat = isWide ? (trackpadOnRight ? deskW : padW) : 0
+                    let divY: CGFloat = isWide ? 0 : deskH
 
-                                desktopPane
-
-                                if trackpadOnRight {
-                                    Divider().overlay(Color.white.opacity(0.12))
-                                    trackpadPanel
-                                        .frame(width: min(max(geo.size.width * 0.27, 175), 240))
-                                }
-                            }
-                        } else {
-                            VStack(spacing: 0) {
-                                desktopPane
-                                Divider().overlay(Color.white.opacity(0.12))
-                                trackpadPanel
-                                    .frame(height: min(max(geo.size.height * 0.34, 210), 290))
-                            }
-                        }
-                    } else {
+                    ZStack(alignment: .topLeading) {
                         desktopPane
+                            .frame(width: deskW, height: deskH)
+                            .offset(x: deskX, y: 0)
+
+                        if isConnected {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.12))
+                                .frame(
+                                    width: isWide ? dividerSize : totalW,
+                                    height: isWide ? totalH : dividerSize
+                                )
+                                .offset(x: divX, y: divY)
+
+                            trackpadPanel
+                                .frame(
+                                    width: isWide ? padW : totalW,
+                                    height: isWide ? totalH : padH
+                                )
+                                .offset(x: padX, y: padY)
+                        }
+                    }
+                    .frame(width: totalW, height: totalH, alignment: .topLeading)
+                    .onAppear {
+                        isCurrentlyLandscape = isWide
+                    }
+                    .onChange(of: isWide) { _, newWide in
+                        isCurrentlyLandscape = newWide
+                        resetZoomToken += 1
                     }
                 }
 
@@ -148,7 +211,34 @@ struct RemoteSessionView: View {
                 .environment(\.colorScheme, .dark)
             }
 
-            if let statusBanner {
+            if let transferProgress {
+                VStack {
+                    HStack(spacing: 10) {
+                        ProgressView(value: transferProgress.progress)
+                            .progressViewStyle(.circular)
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text("\(transferProgress.label) \(transferProgress.name) • \(Int((transferProgress.progress * 100).rounded()))%")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Button {
+                            cancelActiveTransfer()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.8))
+                        }
+                        .accessibilityLabel("Cancel transfer")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.black.opacity(0.86), in: Capsule())
+                    .padding(.top, showToolbar ? 56 : 12)
+                    Spacer()
+                }
+                .transition(.opacity)
+            } else if let statusBanner {
                 VStack {
                     Text(statusBanner)
                         .font(.caption.weight(.medium))
@@ -176,6 +266,7 @@ struct RemoteSessionView: View {
             pausedInBackground = false
             resumeAudioOnActive = false
             disconnectReleasingAudioIfNeeded(silent: true)
+            hasRenderedFirstFrame = false
             displayController.reset()
             OrientationLock.apply(.portrait, preferred: .portrait)
         }
@@ -189,6 +280,7 @@ struct RemoteSessionView: View {
                 pausedInBackground = true
                 keyboardActive = false
                 disconnectReleasingAudioIfNeeded(silent: true, useBackgroundTask: true)
+                hasRenderedFirstFrame = false
                 displayController.reset()
             case .active:
                 guard pausedInBackground else { return }
@@ -210,6 +302,7 @@ struct RemoteSessionView: View {
                         resumeAudioOnActive = false
                         setMacAudioEnabled(true, showFeedback: false)
                     }
+                    applyOrientationMode(forceResetZoom: false)
                 }
             } else if case .failed(let message, let needsPIN) = newState, needsPIN {
                 resumeAudioOnActive = false
@@ -220,14 +313,18 @@ struct RemoteSessionView: View {
             SessionSettingsSheet(
                 hostName: target.displayName,
                 isConnected: isConnected,
-                preferLandscape: preferLandscape,
+                streamClient: streamClient,
+                orientationMode: orientationMode,
+                isCurrentlyLandscape: isCurrentlyLandscape,
                 trackpadOnRight: $trackpadOnRight,
                 showKeyBar: $showKeyBar,
+                destinationPath: $sendDestinationPath,
+                isSendingFile: isSendingFile,
                 macAudioEnabled: macAudioEnabled,
                 muteMacSpeakers: muteMacSpeakers,
                 hasTVOption: onSwitchToTV != nil,
-                onSetLandscape: { landscape in
-                    setLandscape(landscape)
+                onSetOrientationMode: { mode in
+                    setOrientationMode(mode)
                 },
                 onFitScreen: {
                     resetZoomToken += 1
@@ -247,6 +344,12 @@ struct RemoteSessionView: View {
                         showToast(mute ? "Mac speakers muted" : "Mac speakers unmuted")
                     }
                 },
+                onSendPhotoItem: { item in
+                    sendPhotoItemToMac(item)
+                },
+                onSendFileResult: { result in
+                    sendImportedFileToMac(result)
+                },
                 onSwitchToTV: onSwitchToTV.map { switchAction in
                     {
                         resumeAudioOnActive = false
@@ -255,6 +358,25 @@ struct RemoteSessionView: View {
                     }
                 }
             )
+        }
+        .sheet(item: $sharedFileItem) { item in
+            QuickLookPreviewSheet(
+                url: item.url,
+                title: item.name,
+                onSavedMessage: { message in
+                    sharedFileItem = nil
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    showToast(message)
+                },
+                onErrorMessage: { message in
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    showToast(message)
+                },
+                onDismiss: {
+                    sharedFileItem = nil
+                }
+            )
+            .ignoresSafeArea()
         }
     }
 
@@ -267,8 +389,31 @@ struct RemoteSessionView: View {
                 onDisplayScroll: { dx, dy in
                     let pt = cursorController.point
                     streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
+                },
+                onThreeFingerSwipeDown: {
+                    guard isConnected, !keyboardActive, !isSendingFile else { return }
+                    triggerShutterFlashAndScreenshot()
                 }
             )
+
+            if showShutterFlash {
+                Color.white
+                    .opacity(0.85)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
+            if isConnected && !hasRenderedFirstFrame {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .tint(.white)
+                    Text("Loading display…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
 
             if keyboardActive {
                 Color.clear
@@ -457,9 +602,19 @@ struct RemoteSessionView: View {
 
     private func startConnection() {
         didMarkConnected = false
+        hasRenderedFirstFrame = false
         isMacLocked = false
         isUnlockingMac = false
         displayController.reset()
+        displayController.onFirstFrameRendered = {
+            withAnimation(.easeOut(duration: 0.15)) {
+                hasRenderedFirstFrame = true
+            }
+        }
+        displayController.onDisplayResetNeeded = {
+            hasRenderedFirstFrame = false
+            streamClient.requestKeyframe()
+        }
         streamClient.onPairedCredential = { [savedMacID = target.savedMacID, shouldSave = target.saveDeviceAfterPairing] credential in
             if shouldSave, let savedMacID {
                 try? KeychainStore.saveCredential(credential, for: savedMacID)
@@ -510,14 +665,29 @@ struct RemoteSessionView: View {
         }
     }
 
-    private func setLandscape(_ landscape: Bool) {
-        preferLandscape = landscape
-        if landscape {
-            OrientationLock.apply(.landscape, preferred: .landscapeRight)
-        } else {
+    private func setOrientationMode(_ mode: SessionOrientationMode) {
+        orientationModeRaw = mode.rawValue
+        applyOrientationMode(forceResetZoom: true)
+    }
+
+    private func applyOrientationMode(forceResetZoom: Bool) {
+        switch orientationMode {
+        case .auto:
+            OrientationLock.apply(.allButUpsideDown)
+        case .portrait:
             OrientationLock.apply(.portrait, preferred: .portrait)
+        case .landscape:
+            let currentInterfaceOrientation = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first?.interfaceOrientation
+            let preferred: UIInterfaceOrientationMask = (currentInterfaceOrientation == .landscapeLeft)
+                ? .landscapeLeft
+                : .landscapeRight
+            OrientationLock.apply(.landscape, preferred: preferred)
         }
-        resetZoomToken += 1
+        if forceResetZoom {
+            resetZoomToken += 1
+        }
     }
 
     private func toggleMacAudio() {
@@ -635,6 +805,395 @@ struct RemoteSessionView: View {
                     statusBanner = nil
                 }
             }
+        }
+    }
+
+    private func sendPhotoItemToMac(_ item: PhotosPickerItem) {
+        guard isConnected, !isSendingFile else {
+            showToast(isSendingFile ? "Another transfer is already in progress." : "Connect to your Mac first.")
+            return
+        }
+        isSendingFile = true
+        let destPath = sendDestinationPath
+        activeTransferTask = Task { @MainActor in
+            var tempURL: URL?
+            defer {
+                if let tempURL {
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+                transferProgress = nil
+                isSendingFile = false
+                activeTransferTask = nil
+            }
+            do {
+                guard let picked = try await item.loadTransferable(type: PickedMediaFile.self) else {
+                    showToast("Could not read selected media.")
+                    return
+                }
+                try Task.checkCancellation()
+                tempURL = picked.url
+                let ext = picked.url.pathExtension.isEmpty
+                    ? (item.supportedContentTypes.first?.preferredFilenameExtension ?? "bin")
+                    : picked.url.pathExtension
+                let resolvedOriginal = await resolveOriginalPhotoFilename(for: item)
+                let fallbackBase = item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) || $0.conforms(to: .video) })
+                    ? "Video"
+                    : "Photo"
+                let baseName: String
+                if let resolvedOriginal, !resolvedOriginal.isEmpty {
+                    let origBase = (resolvedOriginal as NSString).deletingPathExtension
+                    baseName = origBase.isEmpty ? resolvedOriginal : "\(origBase).\(ext)"
+                } else if Self.looksLikeUUIDFilename(picked.suggestedName) {
+                    let df = DateFormatter()
+                    df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+                    baseName = "\(fallbackBase)_\(df.string(from: Date())).\(ext)"
+                } else {
+                    baseName = picked.suggestedName.contains(".") ? picked.suggestedName : "\(picked.suggestedName).\(ext)"
+                }
+                let displayName = StreamCodec.sanitizeFileName(baseName)
+                transferProgress = ("Sending", displayName, 0)
+                let savedPath = try await streamClient.sendFile(
+                    url: picked.url,
+                    directoryRelativePath: destPath,
+                    fileName: displayName,
+                    onProgress: { progress in
+                        transferProgress = ("Sending", displayName, progress)
+                    }
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showToast("Saved \(savedPath)")
+            } catch is CancellationError {
+                showToast("Transfer cancelled")
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func resolveOriginalPhotoFilename(for item: PhotosPickerItem) async -> String? {
+        guard let identifier = item.itemIdentifier, !identifier.isEmpty else {
+            return nil
+        }
+        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined {
+            status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+        guard status == .authorized || status == .limited else {
+            return nil
+        }
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+        guard let asset = assets.firstObject else {
+            return nil
+        }
+        let resources = PHAssetResource.assetResources(for: asset)
+        return resources.first(where: {
+            $0.type == .video || $0.type == .photo || $0.type == .fullSizeVideo || $0.type == .fullSizePhoto
+        })?.originalFilename ?? resources.first?.originalFilename
+    }
+
+    private static func looksLikeUUIDFilename(_ name: String) -> Bool {
+        let base = (name as NSString).deletingPathExtension
+        return UUID(uuidString: base) != nil
+    }
+
+    private func sendImportedFileToMac(_ result: Result<URL, Error>) {
+        guard isConnected, !isSendingFile else {
+            showToast(isSendingFile ? "Another transfer is already in progress." : "Connect to your Mac first.")
+            return
+        }
+        switch result {
+        case .failure(let error):
+            showToast(error.localizedDescription)
+        case .success(let sourceURL):
+            isSendingFile = true
+            let destPath = sendDestinationPath
+            activeTransferTask = Task { @MainActor in
+                var tempCopy: URL?
+                defer {
+                    if let tempCopy {
+                        try? FileManager.default.removeItem(at: tempCopy)
+                    }
+                    transferProgress = nil
+                    isSendingFile = false
+                    activeTransferTask = nil
+                }
+                do {
+                    let didAccess = sourceURL.startAccessingSecurityScopedResource()
+                    defer {
+                        if didAccess {
+                            sourceURL.stopAccessingSecurityScopedResource()
+                        }
+                    }
+                    let displayName = StreamCodec.sanitizeFileName(sourceURL.lastPathComponent)
+                    let stagedURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("macpeek-send-\(UUID().uuidString)-\(displayName)")
+                    try FileManager.default.copyItem(at: sourceURL, to: stagedURL)
+                    tempCopy = stagedURL
+                    transferProgress = ("Sending", displayName, 0)
+                    let savedPath = try await streamClient.sendFile(
+                        url: stagedURL,
+                        directoryRelativePath: destPath,
+                        fileName: displayName,
+                        onProgress: { progress in
+                            transferProgress = ("Sending", displayName, progress)
+                        }
+                    )
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    showToast("Saved \(savedPath)")
+                } catch is CancellationError {
+                    showToast("Transfer cancelled")
+                } catch {
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    showToast(error.localizedDescription)
+                }
+            }
+        }
+    }
+    private func downloadFileFromMac(relativePath: String) {
+        guard isConnected, !isSendingFile else {
+            showToast(isSendingFile ? "Another transfer is already in progress." : "Connect to your Mac first.")
+            return
+        }
+        isSendingFile = true
+        let initialName = relativePath.split(separator: "/").last.map(String.init) ?? "file"
+        transferProgress = ("Downloading", initialName, 0)
+        activeTransferTask = Task { @MainActor in
+            defer {
+                transferProgress = nil
+                isSendingFile = false
+                activeTransferTask = nil
+            }
+            do {
+                let pulled = try await streamClient.pullFile(relativeFilePath: relativePath) { name, progress in
+                    transferProgress = ("Downloading", name, progress)
+                }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                sharedFileItem = SharedFileItem(url: pulled.url, name: pulled.fileName)
+            } catch is CancellationError {
+                showToast("Download cancelled")
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func triggerShutterFlashAndScreenshot() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.easeOut(duration: 0.08)) {
+            showShutterFlash = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(90))
+            withAnimation(.easeOut(duration: 0.18)) {
+                showShutterFlash = false
+            }
+        }
+        takeMacScreenshot()
+    }
+
+    private func takeMacScreenshot() {
+        guard isConnected, !isSendingFile else {
+            showToast(isSendingFile ? "Another transfer is already in progress." : "Connect to your Mac first.")
+            return
+        }
+        isSendingFile = true
+        transferProgress = ("Capturing", "screenshot…", 0)
+        activeTransferTask = Task { @MainActor in
+            defer {
+                transferProgress = nil
+                isSendingFile = false
+                activeTransferTask = nil
+            }
+            do {
+                let shot = try await streamClient.captureScreenshot { name, progress in
+                    transferProgress = ("Downloading", name, progress)
+                }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                sharedFileItem = SharedFileItem(url: shot.url, name: shot.fileName)
+            } catch is CancellationError {
+                showToast("Screenshot cancelled")
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func cancelActiveTransfer() {
+        activeTransferTask?.cancel()
+        activeTransferTask = nil
+        streamClient.cancelActiveTransfers()
+        transferProgress = nil
+        isSendingFile = false
+        showToast("Transfer cancelled")
+    }
+}
+
+private struct SharedFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
+    let name: String
+}
+
+private struct QuickLookPreviewSheet: UIViewControllerRepresentable {
+    let url: URL
+    let title: String
+    let onSavedMessage: (String) -> Void
+    let onErrorMessage: (String) -> Void
+    let onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            url: url,
+            title: title,
+            onSavedMessage: onSavedMessage,
+            onErrorMessage: onErrorMessage,
+            onDismiss: onDismiss
+        )
+    }
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        context.coordinator.previewController = controller
+        controller.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            systemItem: .close,
+            primaryAction: UIAction { _ in
+                context.coordinator.onDismiss()
+            }
+        )
+        let saveButton = UIBarButtonItem(
+            image: UIImage(systemName: "checkmark"),
+            primaryAction: UIAction { [weak coord = context.coordinator] _ in
+                coord?.saveFile()
+            }
+        )
+        saveButton.accessibilityLabel = "Save"
+        controller.navigationItem.rightBarButtonItem = saveButton
+        let nav = UINavigationController(rootViewController: controller)
+        nav.overrideUserInterfaceStyle = .dark
+        return nav
+    }
+
+    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource, UIDocumentPickerDelegate {
+        let url: URL
+        let title: String
+        let onSavedMessage: (String) -> Void
+        let onErrorMessage: (String) -> Void
+        let onDismiss: () -> Void
+        weak var previewController: QLPreviewController?
+        private var cleanupOnDeinit = true
+
+        init(
+            url: URL,
+            title: String,
+            onSavedMessage: @escaping (String) -> Void,
+            onErrorMessage: @escaping (String) -> Void,
+            onDismiss: @escaping () -> Void
+        ) {
+            self.url = url
+            self.title = title
+            self.onSavedMessage = onSavedMessage
+            self.onErrorMessage = onErrorMessage
+            self.onDismiss = onDismiss
+        }
+
+        deinit {
+            if cleanupOnDeinit {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+            1
+        }
+
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+            PreviewItem(url: url, title: title)
+        }
+
+        func saveFile() {
+            let ext = url.pathExtension.lowercased()
+            let utType = UTType(filenameExtension: ext)
+            let isImage = utType?.conforms(to: .image) == true
+            let isVideo = utType?.conforms(to: .movie) == true || utType?.conforms(to: .video) == true
+
+            if isImage || isVideo {
+                saveToPhotos(isVideo: isVideo)
+            } else {
+                guard let presenter = previewController else { return }
+                let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+                picker.delegate = self
+                presenter.present(picker, animated: true)
+            }
+        }
+
+        private func saveToPhotos(isVideo: Bool) {
+            let fileURL = url
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+                guard status == .authorized || status == .limited else {
+                    DispatchQueue.main.async {
+                        self?.onErrorMessage("Allow Photos access in Settings to save images or videos.")
+                    }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    if isVideo {
+                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+                    } else {
+                        PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: fileURL)
+                    }
+                }) { success, error in
+                    DispatchQueue.main.async {
+                        if success {
+                            self?.onSavedMessage("Saved to Photos")
+                        } else {
+                            self?.onErrorMessage(error?.localizedDescription ?? "Could not save to Photos.")
+                        }
+                    }
+                }
+            }
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            cleanupOnDeinit = true
+            onSavedMessage("Saved to Files")
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            // Keep preview open so the user can still inspect, share, or close.
+        }
+    }
+
+    private final class PreviewItem: NSObject, QLPreviewItem {
+        let previewItemURL: URL?
+        let previewItemTitle: String?
+
+        init(url: URL, title: String) {
+            self.previewItemURL = url
+            self.previewItemTitle = title
+        }
+    }
+}
+
+private struct PickedMediaFile: Transferable {
+    let url: URL
+    let suggestedName: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .item) { received in
+            let originalName = received.file.lastPathComponent
+            let fallbackName = "media-\(Int(Date().timeIntervalSince1970))"
+            let name = originalName.isEmpty ? fallbackName : originalName
+            let ext = received.file.pathExtension
+            let copyURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("macpeek-media-\(UUID().uuidString)\(ext.isEmpty ? "" : ".\(ext)")")
+            try FileManager.default.copyItem(at: received.file, to: copyURL)
+            return PickedMediaFile(url: copyURL, suggestedName: name)
         }
     }
 }
@@ -778,17 +1337,23 @@ private final class MacAudioPlayer {
 private struct SessionSettingsSheet: View {
     let hostName: String
     let isConnected: Bool
-    let preferLandscape: Bool
+    let streamClient: StreamClient
+    let orientationMode: SessionOrientationMode
+    let isCurrentlyLandscape: Bool
     @Binding var trackpadOnRight: Bool
     @Binding var showKeyBar: Bool
+    @Binding var destinationPath: String
+    let isSendingFile: Bool
     let macAudioEnabled: Bool
     let muteMacSpeakers: Bool
     let hasTVOption: Bool
-    let onSetLandscape: (Bool) -> Void
+    let onSetOrientationMode: (SessionOrientationMode) -> Void
     let onFitScreen: () -> Void
     let onHideTopBar: () -> Void
     let onSetMacAudio: (Bool) -> Void
     let onSetMuteMacSpeakers: (Bool) -> Void
+    let onSendPhotoItem: (PhotosPickerItem) -> Void
+    let onSendFileResult: (Result<URL, Error>) -> Void
     let onSwitchToTV: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -796,24 +1361,61 @@ private struct SessionSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Display") {
-                    Toggle(
-                        isOn: Binding(
-                            get: { preferLandscape },
-                            set: { onSetLandscape($0) }
+                Section {
+                    NavigationLink {
+                        UploadToMacView(
+                            streamClient: streamClient,
+                            destinationPath: $destinationPath,
+                            isConnected: isConnected,
+                            isSendingFile: isSendingFile,
+                            onSendPhotoItem: { item in
+                                dismiss()
+                                onSendPhotoItem(item)
+                            },
+                            onSendFileResult: { result in
+                                dismiss()
+                                onSendFileResult(result)
+                            }
                         )
-                    ) {
-                        Label("Landscape Mode", systemImage: "iphone.landscape")
+                    } label: {
+                        Label("Upload", systemImage: "arrow.up.doc")
                     }
+                    .disabled(!isConnected || isSendingFile)
 
-                    if preferLandscape {
-                        Picker(selection: $trackpadOnRight) {
-                            Text("Left").tag(false)
-                            Text("Right").tag(true)
-                        } label: {
-                            Label("Trackpad Side", systemImage: "rectangle.lefthalf.inset.filled")
+                    NavigationLink {
+                        MacFileBrowserView(
+                            streamClient: streamClient,
+                            initialPath: destinationPath
+                        )
+                    } label: {
+                        Label("Download", systemImage: "arrow.down.doc")
+                    }
+                    .disabled(!isConnected || isSendingFile)
+                } header: {
+                    Text("Files")
+                } footer: {
+                    Text("Swipe down with 3 fingers on the display to take a screenshot.")
+                }
+
+                Section("Display") {
+                    NavigationLink {
+                        OrientationPickerView(
+                            initialMode: orientationMode,
+                            initialTrackpadOnRight: trackpadOnRight,
+                            isCurrentlyLandscape: isCurrentlyLandscape,
+                            onSave: { chosenMode, chosenTrackpadOnRight in
+                                trackpadOnRight = chosenTrackpadOnRight
+                                dismiss()
+                                onSetOrientationMode(chosenMode)
+                            }
+                        )
+                    } label: {
+                        HStack {
+                            Label("Orientation", systemImage: "rotate.right")
+                            Spacer()
+                            Text(orientationMode.label)
+                                .foregroundStyle(.secondary)
                         }
-                        .pickerStyle(.segmented)
                     }
 
                     Button {
@@ -870,15 +1472,939 @@ private struct SessionSettingsSheet: View {
             .navigationTitle(hostName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
                         dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
                     }
+                    .accessibilityLabel("Close")
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)
+    }
+}
+
+private struct OrientationPickerView: View {
+    let initialMode: SessionOrientationMode
+    let initialTrackpadOnRight: Bool
+    let isCurrentlyLandscape: Bool
+    let onSave: (SessionOrientationMode, Bool) -> Void
+
+    @State private var draftMode: SessionOrientationMode
+    @State private var draftTrackpadOnRight: Bool
+
+    init(
+        initialMode: SessionOrientationMode,
+        initialTrackpadOnRight: Bool,
+        isCurrentlyLandscape: Bool,
+        onSave: @escaping (SessionOrientationMode, Bool) -> Void
+    ) {
+        self.initialMode = initialMode
+        self.initialTrackpadOnRight = initialTrackpadOnRight
+        self.isCurrentlyLandscape = isCurrentlyLandscape
+        self.onSave = onSave
+        _draftMode = State(initialValue: initialMode)
+        _draftTrackpadOnRight = State(initialValue: initialTrackpadOnRight)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(SessionOrientationMode.allCases) { mode in
+                    Button {
+                        draftMode = mode
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: mode.icon)
+                                .foregroundStyle(draftMode == mode ? Color.accentColor : .secondary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mode.label)
+                                    .foregroundStyle(.primary)
+                                Text(mode.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if draftMode == mode {
+                                Image(systemName: "checkmark")
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("Auto respects your iPhone\u{2019}s Control Center Orientation Lock.")
+            }
+
+            if draftMode == .landscape || (draftMode == .auto && isCurrentlyLandscape) {
+                Section("Trackpad Side") {
+                    Picker("Trackpad Side", selection: $draftTrackpadOnRight) {
+                        Text("Left").tag(false)
+                        Text("Right").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+        }
+        .navigationTitle("Orientation")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Save") {
+                    onSave(draftMode, draftTrackpadOnRight)
+                }
+                .fontWeight(.semibold)
+            }
+        }
+    }
+}
+
+private struct UploadToMacView: View {
+    let streamClient: StreamClient
+    @Binding var destinationPath: String
+    let isConnected: Bool
+    let isSendingFile: Bool
+    let onSendPhotoItem: (PhotosPickerItem) -> Void
+    let onSendFileResult: (Result<URL, Error>) -> Void
+
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showFileImporter = false
+
+    private var destinationDisplayName: String {
+        if destinationPath.isEmpty { return "Home (~)" }
+        let parts = destinationPath.split(separator: "/")
+        return parts.last.map(String.init) ?? destinationPath
+    }
+
+    var body: some View {
+        Form {
+            Section("Destination") {
+                NavigationLink {
+                    MacFolderPickerView(
+                        streamClient: streamClient,
+                        selectedPath: $destinationPath
+                    )
+                } label: {
+                    HStack {
+                        Label("Folder", systemImage: "folder")
+                        Spacer()
+                        Text(destinationDisplayName)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .disabled(!isConnected)
+            }
+
+            Section("Choose") {
+                PhotosPicker(
+                    selection: $selectedPhotoItem,
+                    matching: .any(of: [.images, .videos]),
+                    photoLibrary: .shared()
+                ) {
+                    Label("Photo or Video", systemImage: "photo.on.rectangle.angled")
+                }
+                .disabled(!isConnected || isSendingFile)
+
+                Button {
+                    showFileImporter = true
+                } label: {
+                    Label("File", systemImage: "doc")
+                }
+                .disabled(!isConnected || isSendingFile)
+            }
+        }
+        .navigationTitle("Upload")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            selectedPhotoItem = nil
+            onSendPhotoItem(newItem)
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item]
+        ) { result in
+            onSendFileResult(result)
+        }
+    }
+}
+
+private struct MacFolderPickerView: View {
+    let streamClient: StreamClient
+    @Binding var selectedPath: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var currentPath = ""
+    @State private var folders: [String] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var showNewFolderAlert = false
+    @State private var newFolderName = ""
+
+    private let shortcuts: [(label: String, path: String, icon: String)] = [
+        ("Home", "", "house"),
+        ("Downloads", "Downloads", "arrow.down.circle"),
+        ("Desktop", "Desktop", "menubar.dock.rectangle"),
+        ("Documents", "Documents", "doc.text"),
+        ("Pictures", "Pictures", "photo")
+    ]
+
+    private var displayCurrentPath: String {
+        currentPath.isEmpty ? "~" : "~/\(currentPath)"
+    }
+
+    var body: some View {
+        List {
+            Section("Quick Shortcuts") {
+                ForEach(shortcuts, id: \.path) { item in
+                    Button {
+                        Task { await load(path: item.path) }
+                    } label: {
+                        HStack {
+                            Label(item.label, systemImage: item.icon)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if currentPath == item.path {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.tint)
+                                    .font(.footnote.weight(.semibold))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                if !currentPath.isEmpty {
+                    Button {
+                        let parent = parentPath(of: currentPath)
+                        Task { await load(path: parent) }
+                    } label: {
+                        Label("Up One Folder", systemImage: "arrow.up.left")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button {
+                    newFolderName = ""
+                    showNewFolderAlert = true
+                } label: {
+                    Label("New Folder", systemImage: "folder.badge.plus")
+                }
+
+                if isLoading {
+                    HStack {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Loading folders…")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let errorMessage {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.orange)
+                        Button("Retry") {
+                            Task { await load(path: currentPath) }
+                        }
+                        .font(.subheadline.weight(.medium))
+                    }
+                } else if folders.isEmpty {
+                    Text("No subfolders")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(folders, id: \.self) { folder in
+                        let nextPath = currentPath.isEmpty ? folder : "\(currentPath)/\(folder)"
+                        Button {
+                            Task { await load(path: nextPath) }
+                        } label: {
+                            HStack {
+                                Label(folder, systemImage: "folder.fill")
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text(displayCurrentPath)
+                    .textCase(nil)
+            }
+        }
+        .navigationTitle("Folder")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    selectedPath = currentPath
+                    dismiss()
+                }
+            }
+        }
+        .alert("New Folder", isPresented: $showNewFolderAlert) {
+            TextField("Folder name", text: $newFolderName)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                let name = newFolderName
+                Task { await createFolder(named: name) }
+            }
+        } message: {
+            Text("Creates a folder inside \(displayCurrentPath).")
+        }
+        .task {
+            await load(path: selectedPath)
+        }
+    }
+
+    private func parentPath(of path: String) -> String {
+        let parts = path.split(separator: "/")
+        return parts.dropLast().joined(separator: "/")
+    }
+
+    @MainActor
+    private func load(path: String) async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let listing = try await streamClient.listDirectory(relativePath: path)
+            currentPath = listing.currentPath
+            folders = listing.folders
+            errorMessage = listing.error
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    @MainActor
+    private func createFolder(named name: String) async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let listing = try await streamClient.createDirectory(parentPath: currentPath, name: name)
+            currentPath = listing.currentPath
+            folders = listing.folders
+            errorMessage = listing.error
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+private struct MacFileBrowserView: View {
+    let streamClient: StreamClient
+    let initialPath: String
+
+    @State private var currentPath = ""
+    @State private var folders: [String] = []
+    @State private var files: [StreamCodec.DirFileEntry] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var thumbnails: [String: UIImage] = [:]
+    @State private var requestedThumbnails: Set<String> = []
+
+    @State private var pendingDownloadFile: StreamCodec.DirFileEntry?
+    @State private var activeTask: Task<Void, Never>?
+    @State private var transferBanner: (label: String, name: String, progress: Double)?
+    @State private var statusToast: String?
+
+    @State private var peekState: PeekPreviewState?
+    @State private var exportingFileItem: SharedFileItem?
+
+    private enum PeekPreviewState: Identifiable {
+        case loading(path: String, name: String, size: UInt64, progress: Double)
+        case ready(path: String, url: URL, name: String, size: UInt64)
+
+        var id: String {
+            switch self {
+            case .loading(let path, _, _, _): return path
+            case .ready(let path, _, _, _): return path
+            }
+        }
+    }
+
+    private static let previewableExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "bmp", "tiff",
+        "mp4", "mov", "m4v", "pdf"
+    ]
+
+    private let shortcuts: [(label: String, path: String, icon: String)] = [
+        ("Home", "", "house"),
+        ("Downloads", "Downloads", "arrow.down.circle"),
+        ("Desktop", "Desktop", "menubar.dock.rectangle"),
+        ("Documents", "Documents", "doc.text"),
+        ("Pictures", "Pictures", "photo")
+    ]
+
+    private var displayCurrentPath: String {
+        currentPath.isEmpty ? "~" : "~/\(currentPath)"
+    }
+
+    private func relativePath(for file: StreamCodec.DirFileEntry) -> String {
+        currentPath.isEmpty ? file.name : "\(currentPath)/\(file.name)"
+    }
+
+    var body: some View {
+        ZStack {
+            List {
+                Section("Quick Shortcuts") {
+                    ForEach(shortcuts, id: \.path) { item in
+                        Button {
+                            Task { await load(path: item.path) }
+                        } label: {
+                            HStack {
+                                Label(item.label, systemImage: item.icon)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if currentPath == item.path {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(.tint)
+                                        .font(.footnote.weight(.semibold))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    if !currentPath.isEmpty {
+                        Button {
+                            let parent = currentPath.split(separator: "/").dropLast().joined(separator: "/")
+                            Task { await load(path: parent) }
+                        } label: {
+                            Label("Up One Folder", systemImage: "arrow.up.left")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if isLoading {
+                        HStack {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Loading…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let errorMessage {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(errorMessage)
+                                .font(.subheadline)
+                                .foregroundStyle(.orange)
+                            Button("Retry") {
+                                Task { await load(path: currentPath) }
+                            }
+                            .font(.subheadline.weight(.medium))
+                        }
+                    } else if folders.isEmpty && files.isEmpty {
+                        Text("Empty folder")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(folders, id: \.self) { folder in
+                            let nextPath = currentPath.isEmpty ? folder : "\(currentPath)/\(folder)"
+                            Button {
+                                Task { await load(path: nextPath) }
+                            } label: {
+                                HStack {
+                                    Label(folder, systemImage: "folder.fill")
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+
+                        ForEach(files, id: \.self) { file in
+                            let filePath = relativePath(for: file)
+                            HStack(spacing: 12) {
+                                if let image = thumbnails[filePath] {
+                                    Image(uiImage: image)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 34, height: 34)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                } else {
+                                    Image(systemName: "doc.fill")
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 34, height: 34)
+                                }
+                                Text(file.name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                guard activeTask == nil, peekState == nil else { return }
+                                pendingDownloadFile = file
+                            }
+                            .onLongPressGesture(minimumDuration: 0.35) {
+                                guard activeTask == nil, peekState == nil else { return }
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                startPeekPreview(file)
+                            }
+                            .task(id: filePath) {
+                                await loadThumbnailIfNeeded(fileName: file.name, relativePath: filePath)
+                            }
+                        }
+                    }
+                } header: {
+                    Text(displayCurrentPath)
+                        .textCase(nil)
+                } footer: {
+                    Text("Tap to download. Long-press to preview.")
+                }
+            }
+
+            if let transferBanner {
+                VStack {
+                    HStack(spacing: 10) {
+                        ProgressView(value: transferBanner.progress)
+                            .progressViewStyle(.circular)
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text("\(transferBanner.label) \(transferBanner.name) • \(Int((transferBanner.progress * 100).rounded()))%")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Button {
+                            cancelActiveTransfer()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.8))
+                        }
+                        .accessibilityLabel("Cancel download")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.black.opacity(0.88), in: Capsule())
+                    .padding(.top, 12)
+                    Spacer()
+                }
+                .transition(.opacity)
+            } else if let statusToast {
+                VStack {
+                    Text(statusToast)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.black.opacity(0.88), in: Capsule())
+                        .padding(.top, 12)
+                    Spacer()
+                }
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
+
+            if let peekState {
+                Color.black.opacity(0.68)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        closePeekPreview()
+                    }
+                    .transition(.opacity)
+
+                peekCard(for: peekState)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 48)
+                    .transition(.scale(scale: 0.94).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.88), value: peekState?.id)
+        .navigationTitle("Download")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert(
+            "Download File?",
+            isPresented: Binding(
+                get: { pendingDownloadFile != nil },
+                set: { if !$0 { pendingDownloadFile = nil } }
+            ),
+            presenting: pendingDownloadFile
+        ) { file in
+            Button("Cancel", role: .cancel) {}
+            Button("Download") {
+                startDirectDownload(file)
+            }
+        } message: { file in
+            let sizeText = ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file)
+            Text("Download \"\(file.name)\" (\(sizeText)) to your iPhone?")
+        }
+        .sheet(item: $exportingFileItem) { item in
+            DocumentExportSheet(
+                url: item.url,
+                onFinished: { saved in
+                    exportingFileItem = nil
+                    try? FileManager.default.removeItem(at: item.url)
+                    if saved {
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        showLocalToast("Saved to Files")
+                    }
+                }
+            )
+            .ignoresSafeArea()
+        }
+        .task {
+            await load(path: initialPath)
+        }
+        .onDisappear {
+            cancelActiveTransfer()
+            closePeekPreview()
+        }
+    }
+
+    @ViewBuilder
+    private func peekCard(for state: PeekPreviewState) -> some View {
+        let meta: (path: String, name: String, size: UInt64) = {
+            switch state {
+            case .loading(let path, let name, let size, _):
+                return (path, name, size)
+            case .ready(let path, _, let name, let size):
+                return (path, name, size)
+            }
+        }()
+
+        VStack(spacing: 0) {
+            ZStack {
+                Color(uiColor: .tertiarySystemGroupedBackground)
+
+                if let thumb = thumbnails[meta.path] {
+                    Color.clear
+                        .overlay {
+                            Image(uiImage: thumb)
+                                .resizable()
+                                .scaledToFill()
+                                .blur(radius: stateIsReady(state) ? 0 : 12)
+                                .opacity(stateIsReady(state) ? 0 : 0.72)
+                                .animation(.easeOut(duration: 0.22), value: stateIsReady(state))
+                        }
+                        .clipped()
+                }
+
+                switch state {
+                case .loading(_, _, _, let progress):
+                    VStack(spacing: 10) {
+                        ProgressView(value: progress)
+                            .progressViewStyle(.circular)
+                            .controlSize(.regular)
+                            .tint(.white)
+                        Text("\(Int((progress * 100).rounded()))%")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .transition(.opacity)
+
+                case .ready(_, let url, let name, _):
+                    InlineQuickLookView(url: url, title: name)
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 360)
+            .clipped()
+            .animation(.easeOut(duration: 0.22), value: stateIsReady(state))
+
+            Divider().overlay(Color.white.opacity(0.12))
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(meta.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: meta.size), countStyle: .file))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                switch state {
+                case .loading:
+                    Button("Cancel") {
+                        closePeekPreview()
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .controlSize(.small)
+
+                case .ready(_, let url, _, _):
+                    Button {
+                        let fileURL = url
+                        // Transfer ownership of temp file out of peekState before clearing it.
+                        peekState = nil
+                        savePulledFile(url: fileURL)
+                    } label: {
+                        Text("Download")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+    }
+
+    private func stateIsReady(_ state: PeekPreviewState) -> Bool {
+        if case .ready = state { return true }
+        return false
+    }
+
+    @MainActor
+    private func load(path: String) async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let listing = try await streamClient.listDirectory(relativePath: path, includeFiles: true)
+            currentPath = listing.currentPath
+            folders = listing.folders
+            files = listing.files ?? []
+            errorMessage = listing.error
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    @MainActor
+    private func loadThumbnailIfNeeded(fileName: String, relativePath: String) async {
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        guard Self.previewableExtensions.contains(ext),
+              !requestedThumbnails.contains(relativePath) else {
+            return
+        }
+        requestedThumbnails.insert(relativePath)
+        guard let data = await streamClient.fetchThumbnail(relativeFilePath: relativePath),
+              let image = UIImage(data: data) else {
+            return
+        }
+        thumbnails[relativePath] = image
+    }
+
+    private func startPeekPreview(_ file: StreamCodec.DirFileEntry) {
+        let path = relativePath(for: file)
+        peekState = .loading(path: path, name: file.name, size: file.size, progress: 0)
+        activeTask = Task { @MainActor in
+            defer { activeTask = nil }
+            do {
+                let pulled = try await streamClient.pullFile(relativeFilePath: path) { name, progress in
+                    if case .loading = peekState {
+                        peekState = .loading(path: path, name: name, size: file.size, progress: progress)
+                    }
+                }
+                guard peekState != nil else {
+                    try? FileManager.default.removeItem(at: pulled.url)
+                    return
+                }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    peekState = .ready(path: path, url: pulled.url, name: pulled.fileName, size: file.size)
+                }
+            } catch is CancellationError {
+                peekState = nil
+            } catch {
+                peekState = nil
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                showLocalToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func closePeekPreview() {
+        if case .loading = peekState {
+            activeTask?.cancel()
+            activeTask = nil
+            streamClient.cancelActiveTransfers()
+        }
+        if case .ready(_, let url, _, _) = peekState {
+            try? FileManager.default.removeItem(at: url)
+        }
+        peekState = nil
+    }
+
+    private func startDirectDownload(_ file: StreamCodec.DirFileEntry) {
+        let path = relativePath(for: file)
+        transferBanner = ("Downloading", file.name, 0)
+        activeTask = Task { @MainActor in
+            defer {
+                transferBanner = nil
+                activeTask = nil
+            }
+            do {
+                let pulled = try await streamClient.pullFile(relativeFilePath: path) { name, progress in
+                    transferBanner = ("Downloading", name, progress)
+                }
+                savePulledFile(url: pulled.url)
+            } catch is CancellationError {
+                showLocalToast("Download cancelled")
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                showLocalToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func cancelActiveTransfer() {
+        guard activeTask != nil else { return }
+        activeTask?.cancel()
+        activeTask = nil
+        streamClient.cancelActiveTransfers()
+        transferBanner = nil
+        showLocalToast("Download cancelled")
+    }
+
+    private func savePulledFile(url: URL) {
+        let ext = url.pathExtension.lowercased()
+        let utType = UTType(filenameExtension: ext)
+        let isImage = utType?.conforms(to: .image) == true
+        let isVideo = utType?.conforms(to: .movie) == true || utType?.conforms(to: .video) == true
+
+        if isImage || isVideo {
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                guard status == .authorized || status == .limited else {
+                    try? FileManager.default.removeItem(at: url)
+                    DispatchQueue.main.async {
+                        UINotificationFeedbackGenerator().notificationOccurred(.error)
+                        showLocalToast("Allow Photos access in Settings to save.")
+                    }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    if isVideo {
+                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+                    } else {
+                        PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+                    }
+                }) { success, error in
+                    try? FileManager.default.removeItem(at: url)
+                    DispatchQueue.main.async {
+                        if success {
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            showLocalToast("Saved to Photos")
+                        } else {
+                            UINotificationFeedbackGenerator().notificationOccurred(.error)
+                            showLocalToast(error?.localizedDescription ?? "Could not save to Photos.")
+                        }
+                    }
+                }
+            }
+        } else {
+            exportingFileItem = SharedFileItem(url: url, name: url.lastPathComponent)
+        }
+    }
+
+    private func showLocalToast(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            statusToast = message
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            if statusToast == message {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    statusToast = nil
+                }
+            }
+        }
+    }
+}
+
+private struct InlineQuickLookView: UIViewControllerRepresentable {
+    let url: URL
+    let title: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(url: url, title: title)
+    }
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        let title: String
+
+        init(url: URL, title: String) {
+            self.url = url
+            self.title = title
+        }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+            Item(url: url, title: title)
+        }
+    }
+
+    private final class Item: NSObject, QLPreviewItem {
+        let previewItemURL: URL?
+        let previewItemTitle: String?
+
+        init(url: URL, title: String) {
+            self.previewItemURL = url
+            self.previewItemTitle = title
+        }
+    }
+}
+
+private struct DocumentExportSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onFinished: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onFinished: onFinished)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onFinished: (Bool) -> Void
+
+        init(onFinished: @escaping (Bool) -> Void) {
+            self.onFinished = onFinished
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onFinished(true)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onFinished(false)
+        }
     }
 }

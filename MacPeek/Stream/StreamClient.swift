@@ -1,4 +1,5 @@
 import CoreMedia
+import CryptoKit
 import Foundation
 import Network
 import Observation
@@ -24,6 +25,25 @@ final class StreamClient {
     @ObservationIgnored private var lastMoveSendTime: CFAbsoluteTime = 0
     @ObservationIgnored private var pendingMove: (x: Float, y: Float)?
     @ObservationIgnored private var moveFlushScheduled = false
+    @ObservationIgnored private var nextRequestID: UInt32 = 1
+    @ObservationIgnored private var pendingDirRequests: [UInt32: CheckedContinuation<StreamCodec.DirListingPayload, Error>] = [:]
+    @ObservationIgnored private var pendingThumbRequests: [UInt32: CheckedContinuation<Data?, Never>] = [:]
+    @ObservationIgnored private var pendingFileResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
+    @ObservationIgnored private var earlyFileResults: [UInt32: (ok: Bool, message: String)] = [:]
+    @ObservationIgnored private var activeTransferIDs: Set<UInt32> = []
+    @ObservationIgnored private var activePulls: [UInt32: ActivePullTransfer] = [:]
+
+    private struct ActivePullTransfer {
+        let transferID: UInt32
+        let fileName: String
+        let totalSize: UInt64
+        let tempURL: URL
+        let handle: FileHandle
+        var receivedBytes: UInt64 = 0
+        var hasher = SHA256()
+        let onProgress: @MainActor (String, Double) -> Void
+        let continuation: CheckedContinuation<(url: URL, fileName: String), Error>
+    }
 
     private let networkQueue = DispatchQueue(label: "com.macpeek.stream.network", qos: .userInteractive)
 
@@ -177,6 +197,57 @@ final class StreamClient {
                             }
                         }
 
+                    case .dirListing:
+                        if let (requestID, listing) = StreamCodec.decodeDirListing(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingDirRequests.removeValue(forKey: requestID)?.resume(returning: listing)
+                            }
+                        }
+
+                    case .fileResult:
+                        if let (transferID, ok, message) = StreamCodec.decodeFileResult(payload) {
+                            await MainActor.run { [weak self] in
+                                guard let self else { return }
+                                if let continuation = self.pendingFileResults.removeValue(forKey: transferID) {
+                                    continuation.resume(returning: (ok, message))
+                                } else if let pull = self.activePulls.removeValue(forKey: transferID) {
+                                    try? pull.handle.close()
+                                    try? FileManager.default.removeItem(at: pull.tempURL)
+                                    pull.continuation.resume(throwing: StreamError.invalidPacket(message.isEmpty ? "Download failed." : message))
+                                } else if self.activeTransferIDs.contains(transferID) {
+                                    self.earlyFileResults[transferID] = (ok, message)
+                                }
+                            }
+                        }
+
+                    case .filePullStart:
+                        if let start = StreamCodec.decodeFilePullStart(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.handleFilePullStart(transferID: start.transferID, totalSize: start.totalSize, fileName: start.fileName)
+                            }
+                        }
+
+                    case .filePullChunk:
+                        if let chunk = StreamCodec.decodeFilePullChunk(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.handleFilePullChunk(transferID: chunk.transferID, offset: chunk.offset, chunk: chunk.chunk)
+                            }
+                        }
+
+                    case .filePullEnd:
+                        if let end = StreamCodec.decodeFilePullEnd(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.handleFilePullEnd(transferID: end.transferID, expectedSHA256: end.sha256)
+                            }
+                        }
+
+                    case .thumbnailResult:
+                        if let thumb = StreamCodec.decodeThumbnailResult(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingThumbRequests.removeValue(forKey: thumb.requestID)?.resume(returning: thumb.jpegData)
+                            }
+                        }
+
                     default:
                         break
                     }
@@ -295,8 +366,64 @@ final class StreamClient {
         connection = nil
         pendingMove = nil
         moveFlushScheduled = false
+        failPendingTransfers(with: StreamError.connectionClosed)
         if !silent {
             state = .disconnected(reason: nil)
+        }
+    }
+
+    private func failPendingTransfers(with error: Error) {
+        let dirPending = pendingDirRequests
+        pendingDirRequests.removeAll()
+        for continuation in dirPending.values {
+            continuation.resume(throwing: error)
+        }
+        let filePending = pendingFileResults
+        pendingFileResults.removeAll()
+        earlyFileResults.removeAll()
+        activeTransferIDs.removeAll()
+        for continuation in filePending.values {
+            continuation.resume(throwing: error)
+        }
+        let pulls = activePulls
+        activePulls.removeAll()
+        for pull in pulls.values {
+            try? pull.handle.close()
+            try? FileManager.default.removeItem(at: pull.tempURL)
+            pull.continuation.resume(throwing: error)
+        }
+        let earlyPullWaiters = pendingPullWaiters
+        pendingPullWaiters.removeAll()
+        for waiter in earlyPullWaiters.values {
+            waiter.continuation.resume(throwing: error)
+        }
+        let thumbs = pendingThumbRequests
+        pendingThumbRequests.removeAll()
+        for continuation in thumbs.values {
+            continuation.resume(returning: nil)
+        }
+    }
+
+    /// Cancels in-flight file uploads or downloads without closing the Mac stream.
+    func cancelActiveTransfers() {
+        let pulls = activePulls
+        activePulls.removeAll()
+        for pull in pulls.values {
+            try? pull.handle.close()
+            try? FileManager.default.removeItem(at: pull.tempURL)
+            pull.continuation.resume(throwing: CancellationError())
+        }
+        let waiters = pendingPullWaiters
+        pendingPullWaiters.removeAll()
+        for waiter in waiters.values {
+            waiter.continuation.resume(throwing: CancellationError())
+        }
+        let filePending = pendingFileResults
+        pendingFileResults.removeAll()
+        earlyFileResults.removeAll()
+        activeTransferIDs.removeAll()
+        for continuation in filePending.values {
+            continuation.resume(throwing: CancellationError())
         }
     }
 
@@ -414,6 +541,7 @@ final class StreamClient {
         connection = nil
         pendingMove = nil
         moveFlushScheduled = false
+        failPendingTransfers(with: StreamError.connectionClosed)
         if !silent {
             state = .disconnected(reason: nil)
         }
@@ -457,6 +585,276 @@ final class StreamClient {
 
     private nonisolated static func send(_ data: Data, on connection: NWConnection) {
         connection.send(content: data, completion: .contentProcessed { _ in })
+    }
+
+    private nonisolated static func sendAsync(_ data: Data, on connection: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error {
+                    continuation.resume(throwing: StreamError.connectionFailed(error.localizedDescription))
+                } else {
+                    continuation.resume(returning: ())
+                }
+            })
+        }
+    }
+
+    func listDirectory(relativePath: String, includeFiles: Bool = false) async throws -> StreamCodec.DirListingPayload {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingDirRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeListDir(requestID: requestID, relativePath: relativePath, includeFiles: includeFiles), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                self?.pendingDirRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out waiting for MacPeek Host. Make sure it's updated on your Mac.")
+                )
+            }
+        }
+    }
+
+    func createDirectory(parentPath: String, name: String) async throws -> StreamCodec.DirListingPayload {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingDirRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeCreateDir(requestID: requestID, parentPath: parentPath, folderName: name), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                self?.pendingDirRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out waiting for MacPeek Host. Make sure it's updated on your Mac.")
+                )
+            }
+        }
+    }
+
+    /// Streams a file from disk in 256 KB chunks with backpressure and SHA-256 verification.
+    /// Returns the saved Home-relative path reported by MacPeek Host (e.g. `"Downloads/photo.jpg"`).
+    func sendFile(
+        url: URL,
+        directoryRelativePath: String,
+        fileName: String,
+        onProgress: @MainActor @escaping (Double) -> Void
+    ) async throws -> String {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let totalSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        guard totalSize <= StreamConstants.maxFileTransferSize else {
+            throw StreamError.invalidPacket("File exceeds the 2 GB transfer limit.")
+        }
+
+        let transferID = nextRequestID
+        nextRequestID &+= 1
+        activeTransferIDs.insert(transferID)
+        defer {
+            activeTransferIDs.remove(transferID)
+            earlyFileResults.removeValue(forKey: transferID)
+        }
+
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        let safeName = StreamCodec.sanitizeFileName(fileName)
+        let startPacket = StreamCodec.encodeFileStart(
+            transferID: transferID,
+            totalSize: totalSize,
+            dirPath: directoryRelativePath,
+            fileName: safeName
+        )
+        try await Self.sendAsync(startPacket, on: conn)
+
+        var hasher = SHA256()
+        var offset: UInt64 = 0
+        while true {
+            try Task.checkCancellation()
+            if let early = earlyFileResults.removeValue(forKey: transferID) {
+                guard early.ok else {
+                    throw StreamError.invalidPacket(early.message.isEmpty ? "Mac rejected the file transfer." : early.message)
+                }
+                return early.message
+            }
+            let chunk = try handle.read(upToCount: StreamConstants.fileChunkSize) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+            let chunkPacket = StreamCodec.encodeFileChunk(transferID: transferID, offset: offset, chunk: chunk)
+            try await Self.sendAsync(chunkPacket, on: conn)
+            offset += UInt64(chunk.count)
+            if totalSize > 0 {
+                onProgress(min(1.0, Double(offset) / Double(totalSize)))
+            }
+        }
+        onProgress(1.0)
+
+        if let early = earlyFileResults.removeValue(forKey: transferID) {
+            guard early.ok else {
+                throw StreamError.invalidPacket(early.message.isEmpty ? "Mac rejected the file transfer." : early.message)
+            }
+            return early.message
+        }
+
+        let digest = Data(hasher.finalize())
+        let endPacket = StreamCodec.encodeFileEnd(transferID: transferID, sha256: digest)
+        let result: (ok: Bool, message: String) = try await withCheckedThrowingContinuation { continuation in
+            pendingFileResults[transferID] = continuation
+            Self.send(endPacket, on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                self?.pendingFileResults.removeValue(forKey: transferID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out waiting for MacPeek Host to save the file.")
+                )
+            }
+        }
+        guard result.ok else {
+            throw StreamError.invalidPacket(result.message.isEmpty ? "Mac rejected the file transfer." : result.message)
+        }
+        return result.message
+    }
+
+    @ObservationIgnored private var pendingPullWaiters: [UInt32: (
+        onProgress: @MainActor (String, Double) -> Void,
+        continuation: CheckedContinuation<(url: URL, fileName: String), Error>
+    )] = [:]
+
+    func fetchThumbnail(relativeFilePath: String) async -> Data? {
+        guard let conn = connection else { return nil }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return await withCheckedContinuation { continuation in
+            pendingThumbRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeThumbnailRequest(requestID: requestID, relativeFilePath: relativeFilePath), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                self?.pendingThumbRequests.removeValue(forKey: requestID)?.resume(returning: nil)
+            }
+        }
+    }
+
+    func pullFile(
+        relativeFilePath: String,
+        onProgress: @MainActor @escaping (String, Double) -> Void
+    ) async throws -> (url: URL, fileName: String) {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let transferID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            activeTransferIDs.insert(transferID)
+            pendingPullWaiters[transferID] = (onProgress, continuation)
+            Self.send(StreamCodec.encodeFilePullRequest(transferID: transferID, relativeFilePath: relativeFilePath), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                if let waiter = self?.pendingPullWaiters.removeValue(forKey: transferID) {
+                    self?.activeTransferIDs.remove(transferID)
+                    waiter.continuation.resume(throwing: StreamError.connectionFailed("Timed out waiting for MacPeek Host."))
+                }
+            }
+        }
+    }
+
+    func captureScreenshot(
+        onProgress: @MainActor @escaping (String, Double) -> Void
+    ) async throws -> (url: URL, fileName: String) {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let transferID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            activeTransferIDs.insert(transferID)
+            pendingPullWaiters[transferID] = (onProgress, continuation)
+            Self.send(StreamCodec.encodeCaptureScreenshot(transferID: transferID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                if let waiter = self?.pendingPullWaiters.removeValue(forKey: transferID) {
+                    self?.activeTransferIDs.remove(transferID)
+                    waiter.continuation.resume(throwing: StreamError.connectionFailed("Timed out waiting for Mac screenshot."))
+                }
+            }
+        }
+    }
+
+    private func handleFilePullStart(transferID: UInt32, totalSize: UInt64, fileName: String) {
+        guard let waiter = pendingPullWaiters.removeValue(forKey: transferID) else { return }
+        activeTransferIDs.remove(transferID)
+        guard totalSize <= StreamConstants.maxFileTransferSize else {
+            waiter.continuation.resume(throwing: StreamError.invalidPacket("File exceeds the 2 GB transfer limit."))
+            return
+        }
+        let safeName = StreamCodec.sanitizeFileName(fileName)
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpeek-pull-\(transferID)-\(safeName)")
+        try? FileManager.default.removeItem(at: tempURL)
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: tempURL) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            waiter.continuation.resume(throwing: StreamError.invalidPacket("Could not create temporary file on iPhone."))
+            return
+        }
+        waiter.onProgress(safeName, 0)
+        activePulls[transferID] = ActivePullTransfer(
+            transferID: transferID,
+            fileName: safeName,
+            totalSize: totalSize,
+            tempURL: tempURL,
+            handle: handle,
+            onProgress: waiter.onProgress,
+            continuation: waiter.continuation
+        )
+    }
+
+    private func handleFilePullChunk(transferID: UInt32, offset: UInt64, chunk: Data) {
+        guard var pull = activePulls[transferID] else { return }
+        guard offset == pull.receivedBytes,
+              pull.receivedBytes &+ UInt64(chunk.count) >= pull.receivedBytes,
+              pull.receivedBytes &+ UInt64(chunk.count) <= pull.totalSize else {
+            activePulls.removeValue(forKey: transferID)
+            try? pull.handle.close()
+            try? FileManager.default.removeItem(at: pull.tempURL)
+            pull.continuation.resume(throwing: StreamError.invalidPacket("Download stream was out of order."))
+            return
+        }
+        do {
+            try pull.handle.write(contentsOf: chunk)
+            pull.hasher.update(data: chunk)
+            pull.receivedBytes += UInt64(chunk.count)
+            activePulls[transferID] = pull
+            if pull.totalSize > 0 {
+                pull.onProgress(pull.fileName, min(1.0, Double(pull.receivedBytes) / Double(pull.totalSize)))
+            }
+        } catch {
+            activePulls.removeValue(forKey: transferID)
+            try? pull.handle.close()
+            try? FileManager.default.removeItem(at: pull.tempURL)
+            pull.continuation.resume(throwing: error)
+        }
+    }
+
+    private func handleFilePullEnd(transferID: UInt32, expectedSHA256: Data) {
+        guard let pull = activePulls.removeValue(forKey: transferID) else { return }
+        try? pull.handle.close()
+        guard pull.receivedBytes == pull.totalSize else {
+            try? FileManager.default.removeItem(at: pull.tempURL)
+            pull.continuation.resume(throwing: StreamError.invalidPacket("Incomplete file received."))
+            return
+        }
+        let computed = Data(pull.hasher.finalize())
+        guard computed == expectedSHA256 else {
+            try? FileManager.default.removeItem(at: pull.tempURL)
+            pull.continuation.resume(throwing: StreamError.invalidPacket("File checksum mismatch. Please retry."))
+            return
+        }
+        pull.onProgress(pull.fileName, 1.0)
+        pull.continuation.resume(returning: (pull.tempURL, pull.fileName))
     }
 
     private nonisolated static func waitForReady(

@@ -1,13 +1,18 @@
 import CoreAudio
 import CoreGraphics
+import CryptoKit
 import Darwin
 import Foundation
+import ImageIO
 import IOKit
 import IOKit.network
 import IOKit.pwr_mgt
 import Network
 import Observation
+import QuickLookThumbnailing
+import ScreenCaptureKit
 import Security
+import UniformTypeIdentifiers
 
 struct PairedDeviceRecord: Identifiable, Codable, Equatable, Sendable {
     let id: String
@@ -67,6 +72,20 @@ final class HostServer {
     @ObservationIgnored private var isProcessingUnlock = false
     @ObservationIgnored private var mutedOutputDeviceID: AudioDeviceID?
     @ObservationIgnored private var savedOutputMuteState: UInt32?
+    @ObservationIgnored private var incomingTransfers: [UInt32: IncomingFileTransfer] = [:]
+    @ObservationIgnored private var activeThumbnailCount = 0
+
+    private struct IncomingFileTransfer {
+        let transferID: UInt32
+        let totalSize: UInt64
+        let destinationDir: URL
+        let destinationRelativeDir: String
+        let sanitizedFileName: String
+        let tempURL: URL
+        let handle: FileHandle
+        var receivedBytes: UInt64 = 0
+        var hasher = SHA256()
+    }
 
     private let networkQueue = DispatchQueue(label: "com.macpeek.host.network", qos: .userInteractive)
 
@@ -723,6 +742,30 @@ final class HostServer {
                 restoreDefaultMacOutputMuteIfNeeded()
             }
 
+        case .listDir:
+            handleListDir(payload: payload, on: connection)
+
+        case .createDir:
+            handleCreateDir(payload: payload, on: connection)
+
+        case .fileStart:
+            handleFileStart(payload: payload, on: connection)
+
+        case .fileChunk:
+            handleFileChunk(payload: payload, on: connection)
+
+        case .fileEnd:
+            handleFileEnd(payload: payload, on: connection)
+
+        case .filePullRequest:
+            handleFilePullRequest(payload: payload, on: connection)
+
+        case .captureScreenshot:
+            handleCaptureScreenshot(payload: payload, on: connection)
+
+        case .thumbnailRequest:
+            handleThumbnailRequest(payload: payload, on: connection)
+
         default:
             break
         }
@@ -790,6 +833,7 @@ final class HostServer {
 
     private func disconnectActiveClient() {
         restoreDefaultMacOutputMuteIfNeeded()
+        cleanupAllIncomingTransfers()
         heldDragButton = nil
         isProcessingUnlock = false
         lockStateTask?.cancel()
@@ -854,6 +898,588 @@ final class HostServer {
         }
         _ = Self.setMuteState(deviceID: AudioDeviceID(rawDeviceID), muted: UInt32(rawMute))
         UserDefaults.standard.removeObject(forKey: Self.savedMuteDefaultsKey)
+    }
+
+    // MARK: - Home-Scoped Folder Browsing & Chunked File Receiver
+
+    private func handleListDir(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeListDir(payload) else { return }
+        guard let resolved = Self.resolveHomeSubdirectory(relativePath: req.relativePath) else {
+            let listing = StreamCodec.DirListingPayload(
+                currentPath: "",
+                folders: [],
+                error: "Folder is unavailable or outside your Home folder."
+            )
+            Self.send(StreamCodec.encodeDirListing(requestID: req.requestID, listing: listing), on: connection)
+            return
+        }
+        let folders = Self.listVisibleSubfolders(in: resolved.url)
+        let files = req.includeFiles ? Self.listVisibleFiles(in: resolved.url) : nil
+        let listing = StreamCodec.DirListingPayload(
+            currentPath: resolved.normalizedRelative,
+            folders: folders,
+            files: files,
+            error: nil
+        )
+        Self.send(StreamCodec.encodeDirListing(requestID: req.requestID, listing: listing), on: connection)
+    }
+
+    private func handleCreateDir(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeCreateDir(payload) else { return }
+        guard let parent = Self.resolveHomeSubdirectory(relativePath: req.parentPath) else {
+            let listing = StreamCodec.DirListingPayload(
+                currentPath: "",
+                folders: [],
+                error: "Parent folder is unavailable or outside your Home folder."
+            )
+            Self.send(StreamCodec.encodeDirListing(requestID: req.requestID, listing: listing), on: connection)
+            return
+        }
+        guard let folderName = StreamCodec.sanitizeFolderName(req.folderName) else {
+            let listing = StreamCodec.DirListingPayload(
+                currentPath: parent.normalizedRelative,
+                folders: Self.listVisibleSubfolders(in: parent.url),
+                error: "Enter a valid folder name (no slashes or leading dots)."
+            )
+            Self.send(StreamCodec.encodeDirListing(requestID: req.requestID, listing: listing), on: connection)
+            return
+        }
+        if parent.normalizedRelative.isEmpty &&
+            (folderName.lowercased() == "library" || folderName.lowercased() == "applications") {
+            let listing = StreamCodec.DirListingPayload(
+                currentPath: parent.normalizedRelative,
+                folders: Self.listVisibleSubfolders(in: parent.url),
+                error: "That folder name is reserved."
+            )
+            Self.send(StreamCodec.encodeDirListing(requestID: req.requestID, listing: listing), on: connection)
+            return
+        }
+
+        let targetURL = parent.url.appendingPathComponent(folderName, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: false)
+            let newRelative = parent.normalizedRelative.isEmpty
+                ? folderName
+                : "\(parent.normalizedRelative)/\(folderName)"
+            let listing = StreamCodec.DirListingPayload(
+                currentPath: newRelative,
+                folders: Self.listVisibleSubfolders(in: targetURL),
+                error: nil
+            )
+            Self.send(StreamCodec.encodeDirListing(requestID: req.requestID, listing: listing), on: connection)
+        } catch {
+            let listing = StreamCodec.DirListingPayload(
+                currentPath: parent.normalizedRelative,
+                folders: Self.listVisibleSubfolders(in: parent.url),
+                error: error.localizedDescription
+            )
+            Self.send(StreamCodec.encodeDirListing(requestID: req.requestID, listing: listing), on: connection)
+        }
+    }
+
+    private func handleFileStart(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeFileStart(payload) else { return }
+        if req.totalSize > StreamConstants.maxFileTransferSize {
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "File exceeds the 2 GB transfer limit."),
+                on: connection
+            )
+            return
+        }
+        guard let resolvedDir = Self.resolveHomeSubdirectory(relativePath: req.dirPath) else {
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "Destination folder is unavailable or outside your Home folder."),
+                on: connection
+            )
+            return
+        }
+
+        // Clean up any stale transfer reusing the same ID.
+        cleanupIncomingTransfer(id: req.transferID)
+
+        guard incomingTransfers.count < 2 else {
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "Too many active transfers. Please wait and try again."),
+                on: connection
+            )
+            return
+        }
+
+        let safeName = StreamCodec.sanitizeFileName(req.fileName)
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(".macpeek-upload-\(req.transferID)-\(UUID().uuidString).part")
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: tempURL) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "Could not create temporary file on Mac."),
+                on: connection
+            )
+            return
+        }
+
+        incomingTransfers[req.transferID] = IncomingFileTransfer(
+            transferID: req.transferID,
+            totalSize: req.totalSize,
+            destinationDir: resolvedDir.url,
+            destinationRelativeDir: resolvedDir.normalizedRelative,
+            sanitizedFileName: safeName,
+            tempURL: tempURL,
+            handle: handle
+        )
+    }
+
+    private func handleFileChunk(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeFileChunk(payload),
+              var transfer = incomingTransfers[req.transferID] else {
+            return
+        }
+        guard req.offset == transfer.receivedBytes else {
+            cleanupIncomingTransfer(id: req.transferID)
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "File transfer chunk arrived out of order."),
+                on: connection
+            )
+            return
+        }
+        let nextSize = transfer.receivedBytes &+ UInt64(req.chunk.count)
+        guard nextSize >= transfer.receivedBytes, nextSize <= transfer.totalSize else {
+            cleanupIncomingTransfer(id: req.transferID)
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "File exceeded declared size."),
+                on: connection
+            )
+            return
+        }
+        do {
+            try transfer.handle.write(contentsOf: req.chunk)
+            transfer.hasher.update(data: req.chunk)
+            transfer.receivedBytes = nextSize
+            incomingTransfers[req.transferID] = transfer
+        } catch {
+            cleanupIncomingTransfer(id: req.transferID)
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "Disk write error: \(error.localizedDescription)"),
+                on: connection
+            )
+        }
+    }
+
+    private func handleFileEnd(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeFileEnd(payload),
+              let transfer = incomingTransfers.removeValue(forKey: req.transferID) else {
+            return
+        }
+        try? transfer.handle.close()
+
+        guard transfer.receivedBytes == transfer.totalSize else {
+            try? FileManager.default.removeItem(at: transfer.tempURL)
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "Incomplete file received."),
+                on: connection
+            )
+            return
+        }
+
+        let computed = Data(transfer.hasher.finalize())
+        guard computed == req.sha256 else {
+            try? FileManager.default.removeItem(at: transfer.tempURL)
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "File checksum mismatch. Please retry."),
+                on: connection
+            )
+            return
+        }
+
+        let destinationURL = Self.uniqueDestinationURL(in: transfer.destinationDir, fileName: transfer.sanitizedFileName)
+        do {
+            do {
+                try FileManager.default.moveItem(at: transfer.tempURL, to: destinationURL)
+            } catch {
+                try FileManager.default.copyItem(at: transfer.tempURL, to: destinationURL)
+                try? FileManager.default.removeItem(at: transfer.tempURL)
+            }
+            Self.applyQuarantineAttribute(to: destinationURL)
+            let savedName = destinationURL.lastPathComponent
+            let savedRelative = transfer.destinationRelativeDir.isEmpty
+                ? savedName
+                : "\(transfer.destinationRelativeDir)/\(savedName)"
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: true, message: savedRelative),
+                on: connection
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: transfer.tempURL)
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "Could not save file: \(error.localizedDescription)"),
+                on: connection
+            )
+        }
+    }
+
+    private func cleanupIncomingTransfer(id: UInt32) {
+        guard let transfer = incomingTransfers.removeValue(forKey: id) else { return }
+        try? transfer.handle.close()
+        try? FileManager.default.removeItem(at: transfer.tempURL)
+    }
+
+    private func cleanupAllIncomingTransfers() {
+        let transfers = incomingTransfers
+        incomingTransfers.removeAll()
+        for transfer in transfers.values {
+            try? transfer.handle.close()
+            try? FileManager.default.removeItem(at: transfer.tempURL)
+        }
+    }
+
+    /// Resolves a Home-relative path strictly inside `~`, rejecting symlinks or `..` escaping Home.
+    nonisolated private static func resolveHomeSubdirectory(relativePath: String) -> (url: URL, normalizedRelative: String)? {
+        guard let normalized = StreamCodec.normalizeRelativePath(relativePath) else {
+            return nil
+        }
+        let homeURL = FileManager.default.homeDirectoryForCurrentUser
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        var candidate = homeURL
+        if !normalized.isEmpty {
+            for component in normalized.split(separator: "/") {
+                candidate.appendPathComponent(String(component), isDirectory: true)
+            }
+        }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let homePath = homeURL.path
+        guard resolved.path == homePath || resolved.path.hasPrefix(homePath + "/") else {
+            return nil
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir),
+              isDir.boolValue else {
+            return nil
+        }
+        return (resolved, normalized)
+    }
+
+    nonisolated private static func applyQuarantineAttribute(to url: URL) {
+        let timestamp = String(Int(Date().timeIntervalSince1970), radix: 16)
+        let value = "0081;\(timestamp);MacPeek;"
+        let bytes = Array(value.utf8)
+        url.path.withCString { pathPtr in
+            bytes.withUnsafeBufferPointer { buf in
+                _ = setxattr(pathPtr, "com.apple.quarantine", buf.baseAddress, buf.count, 0, 0)
+            }
+        }
+    }
+
+    nonisolated private static func listVisibleSubfolders(in directoryURL: URL) -> [String] {
+        let fm = FileManager.default
+        let homeURL = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL
+        let homePath = homeURL.path
+        let isHomeRoot = directoryURL.resolvingSymlinksInPath().standardizedFileURL.path == homePath
+        guard let items = try? fm.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var folders: [String] = []
+        for item in items {
+            let name = item.lastPathComponent
+            if name.hasPrefix(".") { continue }
+            if isHomeRoot && (name.lowercased() == "library" || name.lowercased() == "applications") {
+                continue
+            }
+            guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey]),
+                  values.isDirectory == true else {
+                continue
+            }
+            let resolvedPath = item.resolvingSymlinksInPath().standardizedFileURL.path
+            guard resolvedPath == homePath || resolvedPath.hasPrefix(homePath + "/") else {
+                continue
+            }
+            folders.append(name)
+        }
+        folders.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return folders
+    }
+
+    nonisolated private static func listVisibleFiles(in directoryURL: URL) -> [StreamCodec.DirFileEntry] {
+        let fm = FileManager.default
+        let homeURL = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL
+        let homePath = homeURL.path
+        guard let items = try? fm.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var files: [StreamCodec.DirFileEntry] = []
+        for item in items {
+            let name = item.lastPathComponent
+            if name.hasPrefix(".") { continue }
+            guard let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else {
+                continue
+            }
+            let resolvedPath = item.resolvingSymlinksInPath().standardizedFileURL.path
+            guard resolvedPath.hasPrefix(homePath + "/") else {
+                continue
+            }
+            let size = UInt64(max(0, values.fileSize ?? 0))
+            files.append(StreamCodec.DirFileEntry(name: name, size: size))
+        }
+        files.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return files
+    }
+
+    nonisolated private static func resolveHomeFile(relativePath: String) -> (url: URL, fileName: String)? {
+        guard let normalized = StreamCodec.normalizeRelativePath(relativePath),
+              !normalized.isEmpty else {
+            return nil
+        }
+        let homeURL = FileManager.default.homeDirectoryForCurrentUser
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        var candidate = homeURL
+        for component in normalized.split(separator: "/") {
+            candidate.appendPathComponent(String(component))
+        }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.path.hasPrefix(homeURL.path + "/") else {
+            return nil
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir),
+              !isDir.boolValue else {
+            return nil
+        }
+        return (resolved, candidate.lastPathComponent)
+    }
+
+    private func handleFilePullRequest(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeFilePullRequest(payload) else { return }
+        guard let resolved = Self.resolveHomeFile(relativePath: req.relativeFilePath) else {
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "File is unavailable or outside your Home folder."),
+                on: connection
+            )
+            return
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let attrs = try FileManager.default.attributesOfItem(atPath: resolved.url.path)
+                let totalSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                guard totalSize <= StreamConstants.maxFileTransferSize else {
+                    Self.send(
+                        StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: "File exceeds the 2 GB transfer limit."),
+                        on: connection
+                    )
+                    return
+                }
+                let handle = try FileHandle(forReadingFrom: resolved.url)
+                defer { try? handle.close() }
+
+                try await Self.sendAsync(
+                    StreamCodec.encodeFilePullStart(transferID: req.transferID, totalSize: totalSize, fileName: resolved.fileName),
+                    on: connection
+                )
+
+                var hasher = SHA256()
+                var offset: UInt64 = 0
+                while true {
+                    let isActive = await MainActor.run { [weak self] in
+                        self?.activeConnection === connection
+                    }
+                    guard isActive else { return }
+                    let chunk = try handle.read(upToCount: StreamConstants.fileChunkSize) ?? Data()
+                    if chunk.isEmpty { break }
+                    hasher.update(data: chunk)
+                    try await Self.sendAsync(
+                        StreamCodec.encodeFilePullChunk(transferID: req.transferID, offset: offset, chunk: chunk),
+                        on: connection
+                    )
+                    offset += UInt64(chunk.count)
+                }
+
+                let digest = Data(hasher.finalize())
+                try await Self.sendAsync(
+                    StreamCodec.encodeFilePullEnd(transferID: req.transferID, sha256: digest),
+                    on: connection
+                )
+            } catch {
+                Self.send(
+                    StreamCodec.encodeFileResult(transferID: req.transferID, ok: false, message: error.localizedDescription),
+                    on: connection
+                )
+            }
+        }
+    }
+
+    private func handleCaptureScreenshot(payload: Data, on connection: NWConnection) {
+        guard let transferID = StreamCodec.decodeCaptureScreenshot(payload) else { return }
+        guard InputInjector.hasScreenRecordingPermission else {
+            Self.send(
+                StreamCodec.encodeFileResult(transferID: transferID, ok: false, message: "Grant Screen Recording permission to MacPeekHost first."),
+                on: connection
+            )
+            return
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let displayWake = await Self.wakeDisplayIfAsleep()
+                defer {
+                    if displayWake != 0 {
+                        IOPMAssertionRelease(displayWake)
+                    }
+                }
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let mainID = CGMainDisplayID()
+                guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+                    Self.send(
+                        StreamCodec.encodeFileResult(transferID: transferID, ok: false, message: "No active Mac display found."),
+                        on: connection
+                    )
+                    return
+                }
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let config = SCStreamConfiguration()
+                config.width = display.width
+                config.height = display.height
+                config.showsCursor = true
+
+                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                let mutableData = NSMutableData()
+                guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.png.identifier as CFString, 1, nil) else {
+                    Self.send(
+                        StreamCodec.encodeFileResult(transferID: transferID, ok: false, message: "Could not encode screenshot."),
+                        on: connection
+                    )
+                    return
+                }
+                CGImageDestinationAddImage(dest, cgImage, nil)
+                guard CGImageDestinationFinalize(dest) else {
+                    Self.send(
+                        StreamCodec.encodeFileResult(transferID: transferID, ok: false, message: "Could not finalize screenshot PNG."),
+                        on: connection
+                    )
+                    return
+                }
+
+                let pngData = mutableData as Data
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+                let fileName = "Screenshot_\(formatter.string(from: Date())).png"
+                let totalSize = UInt64(pngData.count)
+
+                try await Self.sendAsync(
+                    StreamCodec.encodeFilePullStart(transferID: transferID, totalSize: totalSize, fileName: fileName),
+                    on: connection
+                )
+
+                var hasher = SHA256()
+                var offset = 0
+                while offset < pngData.count {
+                    let isActive = await MainActor.run { [weak self] in
+                        self?.activeConnection === connection
+                    }
+                    guard isActive else { return }
+                    let end = min(offset + StreamConstants.fileChunkSize, pngData.count)
+                    let chunk = Data(pngData[offset..<end])
+                    hasher.update(data: chunk)
+                    try await Self.sendAsync(
+                        StreamCodec.encodeFilePullChunk(transferID: transferID, offset: UInt64(offset), chunk: chunk),
+                        on: connection
+                    )
+                    offset = end
+                }
+
+                let digest = Data(hasher.finalize())
+                try await Self.sendAsync(
+                    StreamCodec.encodeFilePullEnd(transferID: transferID, sha256: digest),
+                    on: connection
+                )
+            } catch {
+                Self.send(
+                    StreamCodec.encodeFileResult(transferID: transferID, ok: false, message: "Screenshot failed: \(error.localizedDescription)"),
+                    on: connection
+                )
+            }
+        }
+    }
+
+    private func handleThumbnailRequest(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeThumbnailRequest(payload) else { return }
+        guard activeThumbnailCount < 3,
+              let resolved = Self.resolveHomeFile(relativePath: req.relativeFilePath) else {
+            Self.send(StreamCodec.encodeThumbnailResult(requestID: req.requestID, jpegData: nil), on: connection)
+            return
+        }
+        activeThumbnailCount += 1
+        Task { @MainActor [weak self] in
+            defer {
+                if let self {
+                    self.activeThumbnailCount = max(0, self.activeThumbnailCount - 1)
+                }
+            }
+            let jpeg = await Self.generateThumbnailJPEG(for: resolved.url)
+            guard self?.activeConnection === connection else { return }
+            Self.send(StreamCodec.encodeThumbnailResult(requestID: req.requestID, jpegData: jpeg), on: connection)
+        }
+    }
+
+    nonisolated private static func generateThumbnailJPEG(for fileURL: URL) async -> Data? {
+        let request = QLThumbnailGenerator.Request(
+            fileAt: fileURL,
+            size: CGSize(width: 80, height: 80),
+            scale: 2.0,
+            representationTypes: .thumbnail
+        )
+        let cgImage: CGImage? = await withCheckedContinuation { continuation in
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
+                continuation.resume(returning: rep?.cgImage)
+            }
+        }
+        guard let cgImage else { return nil }
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.7]
+        CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return mutableData as Data
+    }
+
+    private nonisolated static func sendAsync(_ data: Data, on connection: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            })
+        }
+    }
+
+    nonisolated private static func uniqueDestinationURL(in directory: URL, fileName: String) -> URL {
+        let fm = FileManager.default
+        let direct = directory.appendingPathComponent(fileName)
+        if !fm.fileExists(atPath: direct.path) {
+            return direct
+        }
+        let ns = fileName as NSString
+        let base = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        for index in 2...999 {
+            let candidateName = ext.isEmpty ? "\(base) (\(index))" : "\(base) (\(index)).\(ext)"
+            let candidate = directory.appendingPathComponent(candidateName)
+            if !fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return directory.appendingPathComponent("\(UUID().uuidString)-\(fileName)")
     }
 
     nonisolated private static func defaultOutputDeviceID() -> AudioDeviceID? {

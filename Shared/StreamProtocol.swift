@@ -8,6 +8,8 @@ enum StreamConstants {
     static let defaultPort: UInt16 = 5910
     static let headerSize = 5
     static let maxPayloadSize = 16 * 1024 * 1024
+    static let fileChunkSize = 256 * 1024
+    static let maxFileTransferSize: UInt64 = 2 * 1024 * 1024 * 1024
     static let deviceKeyLength = 32
     static let pairingPINLifetimeSeconds: TimeInterval = 120
     static let protocolVersion: UInt8 = 1
@@ -27,6 +29,14 @@ enum StreamMessageType: UInt8, Sendable {
     case clipboardText = 15
     case unlockMac = 16
     case setAudioEnabled = 17
+    case fileStart = 18
+    case fileChunk = 19
+    case fileEnd = 20
+    case listDir = 21
+    case createDir = 22
+    case filePullRequest = 23
+    case captureScreenshot = 24
+    case thumbnailRequest = 25
 
     // Host -> Client
     case authResult = 100
@@ -39,6 +49,12 @@ enum StreamMessageType: UInt8, Sendable {
     case lockState = 107
     case unlockResult = 108
     case audioFrame = 109
+    case fileResult = 110
+    case dirListing = 111
+    case filePullStart = 112
+    case filePullChunk = 113
+    case filePullEnd = 114
+    case thumbnailResult = 115
 }
 
 enum StreamMouseButton: UInt8, Sendable {
@@ -474,6 +490,355 @@ enum StreamCodec {
         return (codec, channels, sampleRate, pcm)
     }
 
+    // MARK: - File Transfer & Home-Scoped Folder Browsing
+
+    struct DirFileEntry: Codable, Equatable, Hashable, Sendable {
+        let name: String
+        let size: UInt64
+    }
+
+    struct DirListingPayload: Codable, Equatable, Sendable {
+        let currentPath: String
+        let folders: [String]
+        let files: [DirFileEntry]?
+        let error: String?
+
+        init(currentPath: String, folders: [String], files: [DirFileEntry]? = nil, error: String? = nil) {
+            self.currentPath = currentPath
+            self.folders = folders
+            self.files = files
+            self.error = error
+        }
+    }
+
+    static func encodeFileStart(transferID: UInt32, totalSize: UInt64, dirPath: String, fileName: String) -> Data {
+        let dirBytes = Data(dirPath.utf8)
+        let nameBytes = Data(fileName.utf8)
+        var data = Data(capacity: 14 + dirBytes.count + nameBytes.count)
+        appendUInt32BE(transferID, to: &data)
+        appendUInt64BE(totalSize, to: &data)
+        appendUInt16BE(UInt16(min(Int(UInt16.max), dirBytes.count)), to: &data)
+        data.append(dirBytes.prefix(Int(UInt16.max)))
+        data.append(nameBytes)
+        return encodePacket(type: .fileStart, payload: data)
+    }
+
+    static func decodeFileStart(_ payload: Data) -> (transferID: UInt32, totalSize: UInt64, dirPath: String, fileName: String)? {
+        guard payload.count >= 14 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let totalSize = readUInt64BE(payload, at: 4)
+        let dirLen = Int(readUInt16BE(payload, at: 12))
+        guard payload.count >= 14 + dirLen else { return nil }
+        let s = payload.startIndex
+        let dirPath = String(decoding: payload[(s + 14)..<(s + 14 + dirLen)], as: UTF8.self)
+        let fileName = String(decoding: payload[(s + 14 + dirLen)..<payload.endIndex], as: UTF8.self)
+        return (transferID, totalSize, dirPath, fileName)
+    }
+
+    static func encodeFileChunk(transferID: UInt32, offset: UInt64, chunk: Data) -> Data {
+        var data = Data(capacity: 12 + chunk.count)
+        appendUInt32BE(transferID, to: &data)
+        appendUInt64BE(offset, to: &data)
+        data.append(chunk)
+        return encodePacket(type: .fileChunk, payload: data)
+    }
+
+    static func decodeFileChunk(_ payload: Data) -> (transferID: UInt32, offset: UInt64, chunk: Data)? {
+        guard payload.count >= 12 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let offset = readUInt64BE(payload, at: 4)
+        let s = payload.startIndex
+        let chunk = Data(payload[(s + 12)..<payload.endIndex])
+        return (transferID, offset, chunk)
+    }
+
+    static func encodeFileEnd(transferID: UInt32, sha256: Data) -> Data {
+        var data = Data(capacity: 4 + sha256.count)
+        appendUInt32BE(transferID, to: &data)
+        data.append(sha256)
+        return encodePacket(type: .fileEnd, payload: data)
+    }
+
+    static func decodeFileEnd(_ payload: Data) -> (transferID: UInt32, sha256: Data)? {
+        guard payload.count == 36 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        return (transferID, Data(payload[(s + 4)..<(s + 36)]))
+    }
+
+    static func encodeFileResult(transferID: UInt32, ok: Bool, message: String) -> Data {
+        var data = Data(capacity: 5 + message.utf8.count)
+        appendUInt32BE(transferID, to: &data)
+        data.append(ok ? 1 : 0)
+        data.append(Data(message.utf8))
+        return encodePacket(type: .fileResult, payload: data)
+    }
+
+    static func decodeFileResult(_ payload: Data) -> (transferID: UInt32, ok: Bool, message: String)? {
+        guard payload.count >= 5 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let ok = payload[s + 4] != 0
+        let message = String(decoding: payload[(s + 5)..<payload.endIndex], as: UTF8.self)
+        return (transferID, ok, message)
+    }
+
+    static func encodeListDir(requestID: UInt32, relativePath: String, includeFiles: Bool = false) -> Data {
+        var data = Data(capacity: 5 + relativePath.utf8.count)
+        appendUInt32BE(requestID, to: &data)
+        if includeFiles {
+            data.append(0x01)
+        }
+        data.append(Data(relativePath.utf8))
+        return encodePacket(type: .listDir, payload: data)
+    }
+
+    static func decodeListDir(_ payload: Data) -> (requestID: UInt32, relativePath: String, includeFiles: Bool)? {
+        guard payload.count >= 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        if payload.count >= 5 && payload[s + 4] == 0x01 {
+            let path = String(decoding: payload[(s + 5)..<payload.endIndex], as: UTF8.self)
+            return (requestID, path, true)
+        }
+        let path = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return (requestID, path, false)
+    }
+
+    static func encodeFilePullRequest(transferID: UInt32, relativeFilePath: String) -> Data {
+        var data = Data(capacity: 4 + relativeFilePath.utf8.count)
+        appendUInt32BE(transferID, to: &data)
+        data.append(Data(relativeFilePath.utf8))
+        return encodePacket(type: .filePullRequest, payload: data)
+    }
+
+    static func decodeFilePullRequest(_ payload: Data) -> (transferID: UInt32, relativeFilePath: String)? {
+        guard payload.count >= 5 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let path = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return (transferID, path)
+    }
+
+    static func encodeCaptureScreenshot(transferID: UInt32) -> Data {
+        var data = Data(capacity: 4)
+        appendUInt32BE(transferID, to: &data)
+        return encodePacket(type: .captureScreenshot, payload: data)
+    }
+
+    static func decodeCaptureScreenshot(_ payload: Data) -> UInt32? {
+        guard payload.count == 4 else { return nil }
+        return readUInt32BE(payload, at: 0)
+    }
+
+    static func encodeFilePullStart(transferID: UInt32, totalSize: UInt64, fileName: String) -> Data {
+        let nameBytes = Data(fileName.utf8)
+        var data = Data(capacity: 12 + nameBytes.count)
+        appendUInt32BE(transferID, to: &data)
+        appendUInt64BE(totalSize, to: &data)
+        data.append(nameBytes)
+        return encodePacket(type: .filePullStart, payload: data)
+    }
+
+    static func decodeFilePullStart(_ payload: Data) -> (transferID: UInt32, totalSize: UInt64, fileName: String)? {
+        guard payload.count >= 12 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let totalSize = readUInt64BE(payload, at: 4)
+        let s = payload.startIndex
+        let fileName = String(decoding: payload[(s + 12)..<payload.endIndex], as: UTF8.self)
+        return (transferID, totalSize, fileName)
+    }
+
+    static func encodeFilePullChunk(transferID: UInt32, offset: UInt64, chunk: Data) -> Data {
+        var data = Data(capacity: 12 + chunk.count)
+        appendUInt32BE(transferID, to: &data)
+        appendUInt64BE(offset, to: &data)
+        data.append(chunk)
+        return encodePacket(type: .filePullChunk, payload: data)
+    }
+
+    static func decodeFilePullChunk(_ payload: Data) -> (transferID: UInt32, offset: UInt64, chunk: Data)? {
+        guard payload.count >= 12 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let offset = readUInt64BE(payload, at: 4)
+        let s = payload.startIndex
+        return (transferID, offset, Data(payload[(s + 12)..<payload.endIndex]))
+    }
+
+    static func encodeFilePullEnd(transferID: UInt32, sha256: Data) -> Data {
+        var data = Data(capacity: 4 + sha256.count)
+        appendUInt32BE(transferID, to: &data)
+        data.append(sha256)
+        return encodePacket(type: .filePullEnd, payload: data)
+    }
+
+    static func decodeFilePullEnd(_ payload: Data) -> (transferID: UInt32, sha256: Data)? {
+        guard payload.count == 36 else { return nil }
+        let transferID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        return (transferID, Data(payload[(s + 4)..<(s + 36)]))
+    }
+
+    static func encodeThumbnailRequest(requestID: UInt32, relativeFilePath: String) -> Data {
+        var data = Data(capacity: 4 + relativeFilePath.utf8.count)
+        appendUInt32BE(requestID, to: &data)
+        data.append(Data(relativeFilePath.utf8))
+        return encodePacket(type: .thumbnailRequest, payload: data)
+    }
+
+    static func decodeThumbnailRequest(_ payload: Data) -> (requestID: UInt32, relativeFilePath: String)? {
+        guard payload.count >= 5 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let path = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return (requestID, path)
+    }
+
+    static func encodeThumbnailResult(requestID: UInt32, jpegData: Data?) -> Data {
+        var data = Data(capacity: 5 + (jpegData?.count ?? 0))
+        appendUInt32BE(requestID, to: &data)
+        if let jpegData, !jpegData.isEmpty {
+            data.append(1)
+            data.append(jpegData)
+        } else {
+            data.append(0)
+        }
+        return encodePacket(type: .thumbnailResult, payload: data)
+    }
+
+    static func decodeThumbnailResult(_ payload: Data) -> (requestID: UInt32, jpegData: Data?)? {
+        guard payload.count >= 5 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let ok = payload[s + 4] != 0
+        guard ok, payload.count > 5 else { return (requestID, nil) }
+        return (requestID, Data(payload[(s + 5)..<payload.endIndex]))
+    }
+
+    static func encodeCreateDir(requestID: UInt32, parentPath: String, folderName: String) -> Data {
+        let parentBytes = Data(parentPath.utf8)
+        let nameBytes = Data(folderName.utf8)
+        var data = Data(capacity: 6 + parentBytes.count + nameBytes.count)
+        appendUInt32BE(requestID, to: &data)
+        appendUInt16BE(UInt16(min(Int(UInt16.max), parentBytes.count)), to: &data)
+        data.append(parentBytes.prefix(Int(UInt16.max)))
+        data.append(nameBytes)
+        return encodePacket(type: .createDir, payload: data)
+    }
+
+    static func decodeCreateDir(_ payload: Data) -> (requestID: UInt32, parentPath: String, folderName: String)? {
+        guard payload.count >= 6 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let parentLen = Int(readUInt16BE(payload, at: 4))
+        guard payload.count >= 6 + parentLen else { return nil }
+        let s = payload.startIndex
+        let parentPath = String(decoding: payload[(s + 6)..<(s + 6 + parentLen)], as: UTF8.self)
+        let folderName = String(decoding: payload[(s + 6 + parentLen)..<payload.endIndex], as: UTF8.self)
+        return (requestID, parentPath, folderName)
+    }
+
+    static func encodeDirListing(requestID: UInt32, listing: DirListingPayload) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        let encoded = (try? JSONEncoder().encode(listing)) ?? Data("{\"currentPath\":\"\",\"folders\":[]}".utf8)
+        data.append(encoded)
+        return encodePacket(type: .dirListing, payload: data)
+    }
+
+    static func decodeDirListing(_ payload: Data) -> (requestID: UInt32, listing: DirListingPayload)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        guard let listing = try? JSONDecoder().decode(DirListingPayload.self, from: Data(payload[(s + 4)..<payload.endIndex])) else {
+            return nil
+        }
+        return (requestID, listing)
+    }
+
+    /// Strips paths, control characters, and leading dots to prevent traversal and hidden file overwrites.
+    static func sanitizeFileName(_ raw: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "\0", with: "")
+            .unicodeScalars
+            .filter { !CharacterSet.controlCharacters.contains($0) }
+            .map(String.init)
+            .joined()
+        let lastPart = cleaned
+            .split(whereSeparator: { $0 == "/" || $0 == "\\" })
+            .last
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var stripped = lastPart
+        while stripped.hasPrefix(".") {
+            stripped.removeFirst()
+        }
+        stripped = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stripped.isEmpty || stripped == "." || stripped == ".." {
+            return "file"
+        }
+        if stripped.utf8.count <= 200 {
+            return stripped
+        }
+        let ns = stripped as NSString
+        let ext = ns.pathExtension
+        let extSuffix = ext.isEmpty ? "" : ".\(ext.prefix(20))"
+        let baseBudget = max(1, 200 - extSuffix.utf8.count)
+        let base = ns.deletingPathExtension
+        var out = ""
+        for ch in base {
+            let candidate = out + String(ch)
+            if candidate.utf8.count > baseBudget { break }
+            out = candidate
+        }
+        return (out.isEmpty ? "file" : out) + extSuffix
+    }
+
+    /// Validates a single folder name to be created inside the user's Mac Home folder.
+    static func sanitizeFolderName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.hasPrefix("."),
+              trimmed.utf8.count <= 120,
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains(":"),
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || $0 == "\0" }) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Validates a Home-relative folder path ("" means `~`), rejecting absolute paths, `..`,
+    /// hidden dot-folders (`.ssh`, `.config`, etc.), top-level `Library`/`Applications`, backslashes, and control chars.
+    static func normalizeRelativePath(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "." || trimmed == "~" {
+            return ""
+        }
+        if trimmed.hasPrefix("/")
+            || trimmed.contains("\\")
+            || trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || $0 == "\0" }) {
+            return nil
+        }
+        var stripped = trimmed
+        if stripped.hasPrefix("~/") {
+            stripped.removeFirst(2)
+        }
+        let parts = stripped.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for part in parts {
+            if part == "." || part == ".." || part.hasPrefix(".") {
+                return nil
+            }
+        }
+        if let first = parts.first?.lowercased(),
+           first == "library" || first == "applications" {
+            return nil
+        }
+        return parts.joined(separator: "/")
+    }
+
     static func encodeError(_ message: String) -> Data {
         encodePacket(type: .error, payload: Data(message.utf8))
     }
@@ -543,6 +908,16 @@ enum StreamCodec {
     // MARK: - Primitive Binary Helpers
 
     static func appendUInt16BE(_ value: UInt16, to data: inout Data) {
+        let be = value.bigEndian
+        withUnsafeBytes(of: be) { data.append(contentsOf: $0) }
+    }
+
+    static func appendUInt32BE(_ value: UInt32, to data: inout Data) {
+        let be = value.bigEndian
+        withUnsafeBytes(of: be) { data.append(contentsOf: $0) }
+    }
+
+    static func appendUInt64BE(_ value: UInt64, to data: inout Data) {
         let be = value.bigEndian
         withUnsafeBytes(of: be) { data.append(contentsOf: $0) }
     }

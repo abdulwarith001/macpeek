@@ -44,14 +44,69 @@ final class H264DisplayController {
     private weak var displayView: H264SurfaceView?
     private var formatDescription: CMVideoFormatDescription?
     private var waitingForKeyframe = true
+    private var pendingInitialKeyframe: (ptsMicroseconds: UInt64, avccData: Data)?
+    private var didEmitFirstFrame = false
+    private var readyObserver: NSObjectProtocol?
+    var onFirstFrameRendered: (() -> Void)?
+    var onDisplayResetNeeded: (() -> Void)?
+
+    deinit {
+        if let readyObserver {
+            NotificationCenter.default.removeObserver(readyObserver)
+        }
+    }
 
     func attach(_ view: H264SurfaceView) {
+        let isReplacementSurface = displayView !== view && didEmitFirstFrame
         self.displayView = view
+        if isReplacementSurface {
+            didEmitFirstFrame = false
+            waitingForKeyframe = true
+            onDisplayResetNeeded?()
+        }
+        if let readyObserver {
+            NotificationCenter.default.removeObserver(readyObserver)
+            self.readyObserver = nil
+        }
+        if #available(iOS 17.4, *) {
+            let layer = view.displayLayer
+            if layer.isReadyForDisplay {
+                emitFirstFrameIfNeeded()
+            } else {
+                readyObserver = NotificationCenter.default.addObserver(
+                    forName: .AVSampleBufferDisplayLayerReadyForDisplayDidChange,
+                    object: layer,
+                    queue: .main
+                ) { [weak self, weak layer] _ in
+                    guard let layer, layer.isReadyForDisplay else { return }
+                    Task { @MainActor [weak self] in
+                        self?.emitFirstFrameIfNeeded()
+                    }
+                }
+            }
+        }
+        if let pending = pendingInitialKeyframe, formatDescription != nil {
+            pendingInitialKeyframe = nil
+            enqueueFrame(
+                isKeyframe: true,
+                ptsMicroseconds: pending.ptsMicroseconds,
+                avccData: pending.avccData,
+                onNeedsKeyframe: {}
+            )
+        }
+    }
+
+    private func emitFirstFrameIfNeeded() {
+        guard !didEmitFirstFrame else { return }
+        didEmitFirstFrame = true
+        onFirstFrameRendered?()
     }
 
     func reset() {
         formatDescription = nil
         waitingForKeyframe = true
+        pendingInitialKeyframe = nil
+        didEmitFirstFrame = false
         displayView?.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
     }
 
@@ -81,7 +136,15 @@ final class H264DisplayController {
     }
 
     func enqueueFrame(isKeyframe: Bool, ptsMicroseconds: UInt64, avccData: Data, onNeedsKeyframe: () -> Void) {
-        guard let formatDescription, let displayView else {
+        guard let displayView else {
+            if isKeyframe && !avccData.isEmpty {
+                pendingInitialKeyframe = (ptsMicroseconds, avccData)
+            } else if pendingInitialKeyframe == nil {
+                onNeedsKeyframe()
+            }
+            return
+        }
+        guard let formatDescription else {
             onNeedsKeyframe()
             return
         }
@@ -158,6 +221,11 @@ final class H264DisplayController {
         }
 
         renderer.enqueue(sampleBuffer)
+        if #unavailable(iOS 17.4) {
+            emitFirstFrameIfNeeded()
+        } else if displayView.displayLayer.isReadyForDisplay {
+            emitFirstFrameIfNeeded()
+        }
     }
 }
 
@@ -166,6 +234,7 @@ struct H264VideoCanvasView: UIViewRepresentable {
     let resetZoomToken: Int
     let displayController: H264DisplayController
     let onDisplayScroll: (CGFloat, CGFloat) -> Void
+    var onThreeFingerSwipeDown: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -182,6 +251,7 @@ struct H264VideoCanvasView: UIViewRepresentable {
         scrollView.minimumZoomScale = 0.1
         scrollView.maximumZoomScale = 5.0
         scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.isMultipleTouchEnabled = true
         scrollView.onBoundsChanged = { [weak coordinator = context.coordinator] newSize in
             coordinator?.handleBoundsChanged(newSize)
         }
@@ -234,6 +304,23 @@ struct H264VideoCanvasView: UIViewRepresentable {
             scrollView.addGestureRecognizer(scrollPan)
             scrollView.panGestureRecognizer.require(toFail: scrollPan)
             self.displayScrollPan = scrollPan
+
+            // Strictly 3-finger swipe down on the live Mac display only (never trackpad or controls).
+            let threeFingerSwipe = StrictThreeFingerSwipeDownGesture(target: self, action: #selector(handleThreeFingerSwipeDown(_:)))
+            threeFingerSwipe.delegate = self
+            scrollView.addGestureRecognizer(threeFingerSwipe)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            gestureRecognizer is StrictThreeFingerSwipeDownGesture || otherGestureRecognizer is StrictThreeFingerSwipeDownGesture
+        }
+
+        @objc private func handleThreeFingerSwipeDown(_ gesture: StrictThreeFingerSwipeDownGesture) {
+            guard gesture.state == .recognized else { return }
+            parent.onThreeFingerSwipeDown?()
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -333,6 +420,95 @@ struct H264VideoCanvasView: UIViewRepresentable {
                 scrollView.zoom(to: CGRect(x: point.x - w * 0.5, y: point.y - h * 0.5, width: w, height: h), animated: true)
             }
         }
+    }
+}
+
+/// Strictly matches **exactly 3 fingers** swiping down on the display view.
+/// Immediately fails if a 4th finger touches down, and never fires for 1 or 2 fingers.
+private final class StrictThreeFingerSwipeDownGesture: UIGestureRecognizer {
+    private var trackedTouches: Set<UITouch> = []
+    private var startPoints: [ObjectIdentifier: CGPoint] = [:]
+    private var sawExtraTouch = false
+    private let minimumDistance: CGFloat = 70
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func reset() {
+        super.reset()
+        trackedTouches.removeAll()
+        startPoints.removeAll()
+        sawExtraTouch = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        for touch in touches {
+            trackedTouches.insert(touch)
+            startPoints[ObjectIdentifier(touch)] = touch.location(in: view)
+        }
+        let activeCount = event.allTouches?.filter {
+            $0.phase != .ended && $0.phase != .cancelled
+        }.count ?? trackedTouches.count
+
+        if activeCount > 3 || trackedTouches.count > 3 {
+            sawExtraTouch = true
+            state = .failed
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard !sawExtraTouch, state == .possible else { return }
+
+        let activeCount = event.allTouches?.filter {
+            $0.phase != .ended && $0.phase != .cancelled
+        }.count ?? trackedTouches.count
+
+        if activeCount > 3 {
+            sawExtraTouch = true
+            state = .failed
+            return
+        }
+        guard activeCount == 3, trackedTouches.count == 3 else { return }
+
+        var totalDX: CGFloat = 0
+        var totalDY: CGFloat = 0
+        var count: CGFloat = 0
+        for touch in trackedTouches {
+            guard let start = startPoints[ObjectIdentifier(touch)] else { continue }
+            let now = touch.location(in: view)
+            totalDX += now.x - start.x
+            totalDY += now.y - start.y
+            count += 1
+        }
+        guard count == 3 else { return }
+
+        let avgDX = totalDX / 3
+        let avgDY = totalDY / 3
+        if avgDY >= minimumDistance && avgDY > abs(avgDX) * 1.4 {
+            state = .recognized
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        for touch in touches {
+            trackedTouches.remove(touch)
+            startPoints.removeValue(forKey: ObjectIdentifier(touch))
+        }
+        if state == .possible && trackedTouches.isEmpty {
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        state = .failed
     }
 }
 

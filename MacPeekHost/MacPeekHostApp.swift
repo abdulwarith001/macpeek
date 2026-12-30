@@ -22,6 +22,10 @@ final class MacPeekHostAppDelegate: NSObject, NSApplicationDelegate {
             source.resume()
             signalSources.append(source)
         }
+        // Start listening immediately on launch / update / login instead of waiting for popover open.
+        if !server.isListening {
+            server.start()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -33,6 +33,10 @@
 	<string>MacPeek uses Face ID to lock access to your Mac and TV controls.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MacPeek uses your local Wi-Fi network to discover and connect to your Mac via Screen Sharing.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>MacPeek reads the original filename of photos and videos you choose to send to your Mac.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>MacPeek saves downloaded Mac photos, videos, and screenshots to your Photos library when you tap Save.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -200,4 +200,146 @@ final class StreamProtocolTests: XCTestCase {
         let badFrame = StreamCodec.encodeAudioFrame(sampleRate: 48000, channels: 2, pcmData: Data([0x01, 0x02]))
         XCTAssertNil(StreamCodec.decodeAudioFrame(Data(badFrame.dropFirst(StreamConstants.headerSize))))
     }
+
+    func testFileTransferAndDirCodecsAndSanitizers() {
+        let start = StreamCodec.encodeFileStart(
+            transferID: 42,
+            totalSize: 1_234_567,
+            dirPath: "Downloads",
+            fileName: "photo.jpg"
+        )
+        XCTAssertEqual(start[0], StreamMessageType.fileStart.rawValue)
+        let decodedStart = StreamCodec.decodeFileStart(Data(start.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedStart?.transferID, 42)
+        XCTAssertEqual(decodedStart?.totalSize, 1_234_567)
+        XCTAssertEqual(decodedStart?.dirPath, "Downloads")
+        XCTAssertEqual(decodedStart?.fileName, "photo.jpg")
+
+        let chunkBytes = Data([0x01, 0x02, 0x03, 0x04])
+        let chunk = StreamCodec.encodeFileChunk(transferID: 42, offset: 512, chunk: chunkBytes)
+        let decodedChunk = StreamCodec.decodeFileChunk(Data(chunk.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedChunk?.transferID, 42)
+        XCTAssertEqual(decodedChunk?.offset, 512)
+        XCTAssertEqual(decodedChunk?.chunk, chunkBytes)
+
+        let sha = Data(repeating: 0xAB, count: 32)
+        let end = StreamCodec.encodeFileEnd(transferID: 42, sha256: sha)
+        let decodedEnd = StreamCodec.decodeFileEnd(Data(end.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedEnd?.transferID, 42)
+        XCTAssertEqual(decodedEnd?.sha256, sha)
+        XCTAssertNil(StreamCodec.decodeFileEnd(Data(repeating: 0, count: 10)))
+
+        let result = StreamCodec.encodeFileResult(transferID: 42, ok: true, message: "Downloads/photo.jpg")
+        let decodedResult = StreamCodec.decodeFileResult(Data(result.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedResult?.transferID, 42)
+        XCTAssertEqual(decodedResult?.ok, true)
+        XCTAssertEqual(decodedResult?.message, "Downloads/photo.jpg")
+
+        let list = StreamCodec.encodeListDir(requestID: 7, relativePath: "Desktop/Work")
+        let decodedList = StreamCodec.decodeListDir(Data(list.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedList?.requestID, 7)
+        XCTAssertEqual(decodedList?.relativePath, "Desktop/Work")
+
+        let mk = StreamCodec.encodeCreateDir(requestID: 8, parentPath: "Desktop", folderName: "Shots")
+        let decodedMk = StreamCodec.decodeCreateDir(Data(mk.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedMk?.requestID, 8)
+        XCTAssertEqual(decodedMk?.parentPath, "Desktop")
+        XCTAssertEqual(decodedMk?.folderName, "Shots")
+
+        let listing = StreamCodec.DirListingPayload(currentPath: "Desktop", folders: ["A", "B"], error: nil)
+        let listingPkt = StreamCodec.encodeDirListing(requestID: 7, listing: listing)
+        let decodedListing = StreamCodec.decodeDirListing(Data(listingPkt.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedListing?.requestID, 7)
+        XCTAssertEqual(decodedListing?.listing, listing)
+
+        // Sanitizers
+        XCTAssertEqual(StreamCodec.sanitizeFileName("../../etc/passwd"), "passwd")
+        XCTAssertEqual(StreamCodec.sanitizeFileName("C:\\temp\\secret.txt"), "secret.txt")
+        XCTAssertEqual(StreamCodec.sanitizeFileName(".hidden"), "hidden")
+        XCTAssertEqual(StreamCodec.sanitizeFileName(".."), "file")
+        XCTAssertEqual(StreamCodec.sanitizeFileName("vacation photo.png"), "vacation photo.png")
+
+        XCTAssertEqual(StreamCodec.sanitizeFolderName("My Photos"), "My Photos")
+        XCTAssertNil(StreamCodec.sanitizeFolderName("../escape"))
+        XCTAssertNil(StreamCodec.sanitizeFolderName(".git"))
+        XCTAssertNil(StreamCodec.sanitizeFolderName("a/b"))
+        XCTAssertNil(StreamCodec.sanitizeFolderName("   "))
+
+        XCTAssertEqual(StreamCodec.normalizeRelativePath(""), "")
+        XCTAssertEqual(StreamCodec.normalizeRelativePath("~"), "")
+        XCTAssertEqual(StreamCodec.normalizeRelativePath("Downloads/Sub"), "Downloads/Sub")
+        XCTAssertEqual(StreamCodec.normalizeRelativePath("~/Desktop"), "Desktop")
+        XCTAssertNil(StreamCodec.normalizeRelativePath("/etc"))
+        XCTAssertNil(StreamCodec.normalizeRelativePath("../secret"))
+        XCTAssertNil(StreamCodec.normalizeRelativePath("Downloads/../../etc"))
+        XCTAssertNil(StreamCodec.normalizeRelativePath(".ssh"))
+        XCTAssertNil(StreamCodec.normalizeRelativePath("projects/.git"))
+        XCTAssertNil(StreamCodec.normalizeRelativePath("Library/LaunchAgents"))
+        XCTAssertNil(StreamCodec.normalizeRelativePath("applications/Evil.app"))
+    }
+
+    func testPullFileAndScreenshotCodecs() {
+        let listWithFiles = StreamCodec.encodeListDir(requestID: 11, relativePath: "Downloads", includeFiles: true)
+        let decodedList = StreamCodec.decodeListDir(Data(listWithFiles.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedList?.requestID, 11)
+        XCTAssertEqual(decodedList?.relativePath, "Downloads")
+        XCTAssertEqual(decodedList?.includeFiles, true)
+
+        let listFoldersOnly = StreamCodec.encodeListDir(requestID: 12, relativePath: "Desktop", includeFiles: false)
+        let decodedFoldersOnly = StreamCodec.decodeListDir(Data(listFoldersOnly.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedFoldersOnly?.includeFiles, false)
+
+        let pullReq = StreamCodec.encodeFilePullRequest(transferID: 99, relativeFilePath: "Downloads/report.pdf")
+        XCTAssertEqual(pullReq[0], StreamMessageType.filePullRequest.rawValue)
+        let decodedPull = StreamCodec.decodeFilePullRequest(Data(pullReq.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedPull?.transferID, 99)
+        XCTAssertEqual(decodedPull?.relativeFilePath, "Downloads/report.pdf")
+
+        let shotReq = StreamCodec.encodeCaptureScreenshot(transferID: 100)
+        XCTAssertEqual(shotReq[0], StreamMessageType.captureScreenshot.rawValue)
+        XCTAssertEqual(StreamCodec.decodeCaptureScreenshot(Data(shotReq.dropFirst(StreamConstants.headerSize))), 100)
+
+        let pStart = StreamCodec.encodeFilePullStart(transferID: 99, totalSize: 4096, fileName: "report.pdf")
+        let decodedPStart = StreamCodec.decodeFilePullStart(Data(pStart.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedPStart?.transferID, 99)
+        XCTAssertEqual(decodedPStart?.totalSize, 4096)
+        XCTAssertEqual(decodedPStart?.fileName, "report.pdf")
+
+        let pChunk = StreamCodec.encodeFilePullChunk(transferID: 99, offset: 0, chunk: Data([0xAA, 0xBB]))
+        let decodedPChunk = StreamCodec.decodeFilePullChunk(Data(pChunk.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedPChunk?.offset, 0)
+        XCTAssertEqual(decodedPChunk?.chunk, Data([0xAA, 0xBB]))
+
+        let sha = Data(repeating: 0x11, count: 32)
+        let pEnd = StreamCodec.encodeFilePullEnd(transferID: 99, sha256: sha)
+        let decodedPEnd = StreamCodec.decodeFilePullEnd(Data(pEnd.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedPEnd?.sha256, sha)
+
+        let listing = StreamCodec.DirListingPayload(
+            currentPath: "Downloads",
+            folders: ["Sub"],
+            files: [StreamCodec.DirFileEntry(name: "report.pdf", size: 4096)],
+            error: nil
+        )
+        let encodedListing = StreamCodec.encodeDirListing(requestID: 11, listing: listing)
+        let decodedListing = StreamCodec.decodeDirListing(Data(encodedListing.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedListing?.listing, listing)
+
+        let thumbReq = StreamCodec.encodeThumbnailRequest(requestID: 55, relativeFilePath: "Desktop/shot.png")
+        XCTAssertEqual(thumbReq[0], StreamMessageType.thumbnailRequest.rawValue)
+        let decodedThumbReq = StreamCodec.decodeThumbnailRequest(Data(thumbReq.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedThumbReq?.requestID, 55)
+        XCTAssertEqual(decodedThumbReq?.relativeFilePath, "Desktop/shot.png")
+
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let thumbOk = StreamCodec.encodeThumbnailResult(requestID: 55, jpegData: jpeg)
+        let decodedThumbOk = StreamCodec.decodeThumbnailResult(Data(thumbOk.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedThumbOk?.requestID, 55)
+        XCTAssertEqual(decodedThumbOk?.jpegData, jpeg)
+
+        let thumbEmpty = StreamCodec.encodeThumbnailResult(requestID: 56, jpegData: nil)
+        let decodedThumbEmpty = StreamCodec.decodeThumbnailResult(Data(thumbEmpty.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedThumbEmpty?.requestID, 56)
+        XCTAssertNil(decodedThumbEmpty?.jpegData)
+    }
 }

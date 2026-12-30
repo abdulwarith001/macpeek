@@ -15,6 +15,9 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
 
     private var stream: SCStream?
     private var encoder: H264Encoder?
+    private var lastPixelBuffer: CVPixelBuffer?
+    private var lastPTS: CMTime = .invalid
+    private var lastDuration: CMTime = .invalid
     private(set) var outputWidth: Int = 0
     private(set) var outputHeight: Int = 0
 
@@ -100,6 +103,20 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
 
     func requestKeyframe() {
         encoder?.requestKeyframe()
+        // If the Mac screen is static, ScreenCaptureKit may not emit a new frame right away.
+        // Re-encode the most recent frame so the iPhone shows the desktop instantly.
+        sampleQueue.async { [weak self] in
+            guard let self, let buffer = self.lastPixelBuffer, let encoder = self.encoder else { return }
+            let nextPTS: CMTime
+            if self.lastPTS.isValid {
+                nextPTS = CMTimeAdd(self.lastPTS, CMTime(value: 1, timescale: 60))
+            } else {
+                nextPTS = CMClockGetTime(CMClockGetHostTimeClock())
+            }
+            self.lastPTS = nextPTS
+            encoder.requestKeyframe()
+            encoder.encode(pixelBuffer: buffer, presentationTimeStamp: nextPTS, duration: self.lastDuration)
+        }
     }
 
     func stop() async {
@@ -108,6 +125,11 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
         stream = nil
         if let activeStream {
             try? await activeStream.stopCapture()
+        }
+        sampleQueue.async { [weak self] in
+            self?.lastPixelBuffer = nil
+            self?.lastPTS = .invalid
+            self?.lastDuration = .invalid
         }
         encoder?.invalidate()
         encoder = nil
@@ -216,6 +238,9 @@ extension ScreenStreamer: SCStreamOutput, SCStreamDelegate {
             }
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             let duration = CMSampleBufferGetDuration(sampleBuffer)
+            lastPixelBuffer = pixelBuffer
+            lastPTS = pts
+            lastDuration = duration
             encoder?.encode(pixelBuffer: pixelBuffer, presentationTimeStamp: pts, duration: duration)
 
         case .audio:

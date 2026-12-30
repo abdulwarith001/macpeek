@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem('color-scheme');
+      if (saved === 'light' || saved === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch {}
+  </script>
+  <title>Features — MacPeek</title>
+  <meta name="description" content="A simple, human guide to everything you can do with MacPeek on your Mac and on your smart TV.">
+  <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0c10" media="(prefers-color-scheme: dark)">
+  <meta property="og:title" content="Features — MacPeek">
+  <meta property="og:description" content="A plain-English look at everything MacPeek can do for your Mac and your TV.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://macpeek.enigmare.xyz/features">
+  <meta property="og:image" content="https://macpeek.enigmare.xyz/assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Features — MacPeek">
+  <meta name="twitter:description" content="A plain-English look at everything MacPeek can do for your Mac and your TV.">
+  <meta name="twitter:image" content="https://macpeek.enigmare.xyz/assets/og.png">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geom:wght@300..900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=19">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header is-scrolled">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="MacPeek home">
+        <img src="assets/icon.png" alt="" width="24" height="24" class="brand-icon">
+        <span>MacPeek</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="features.html" aria-current="page">Features</a>
+        <a href="changelog.html">Changelog</a>
+        <a href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer" class="nav-ext">GitHub <span aria-hidden="true">↗</span></a>
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="sr-only theme-action-dark">Switch to dark mode</span>
+          <span class="sr-only theme-action-light">Switch to light mode</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container features-wrap">
+    <div class="features-intro">
+      <h1>Everything MacPeek<br>can do.</h1>
+      <p>Plain and simple &mdash; no technical jargon. Pick Mac Remote or TV Remote below to see what&rsquo;s inside and where to tap when you want to use it.</p>
+    </div>
+
+    <div class="features-tabs tabs" id="features-tabs">
+      <div class="tablist features-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Feature guides">
+        <button type="button" role="tab" id="feat-tab-mac" aria-selected="true" focusgroupstart>Mac Remote</button>
+        <button type="button" role="tab" id="feat-tab-tv" aria-selected="false">TV Remote</button>
+      </div>
+
+      <!-- MAC REMOTE PANEL -->
+      <div role="tabpanel" id="feat-panel-mac" aria-labelledby="feat-tab-mac">
+        <div class="features-group">
+          <h2 class="features-group-title">Getting around your Mac</h2>
+          <ul class="features-list" role="list">
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>See your Mac screen live</h3>
+                <p>Watch what&rsquo;s happening on your Mac right from your phone, smooth and crisp, with no clutter getting in the way.</p>
+              </div>
+              <span class="feature-where">Tap your saved Mac to connect</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Trackpad, Left &amp; Right click</h3>
+                <p>Slide your thumb to move the pointer naturally. Tap Left or Right to click, press and hold Left to drag things around, and use two fingers to scroll or right-click.</p>
+              </div>
+              <span class="feature-where">Right below the live screen</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Keyboard &amp; handy shortcuts</h3>
+                <p>Type straight into any app on your Mac, paste text you copied on your phone, and use quick keys like Command, Escape, and arrows without fumbling.</p>
+              </div>
+              <span class="feature-where">Keyboard icon between Left &amp; Right</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Auto-rotate or lock your view</h3>
+                <p>Turn your phone sideways to see a bigger view automatically, or lock it to Portrait or Landscape whenever you want it to stay still &mdash; and tuck the top bar away for even more space.</p>
+              </div>
+              <span class="feature-where">Gear icon &rarr; Orientation</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="features-group">
+          <h2 class="features-group-title">Files &amp; screenshots</h2>
+          <ul class="features-list" role="list">
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Send photos, videos &amp; files to your Mac</h3>
+                <p>Pick something straight from your photo library or Files app, browse your Mac folders live to choose exactly where it lands, and even create a new folder on the spot.</p>
+              </div>
+              <span class="feature-where">Gear icon &rarr; Upload</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Grab files from your Mac</h3>
+                <p>Need a photo or document sitting on your laptop? Explore your Mac&rsquo;s folders right from your phone, <strong>press and hold</strong> anything to sneak a peek first, then tap to download it safely.</p>
+              </div>
+              <span class="feature-where">Gear icon &rarr; Download</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Instant three-finger screenshot</h3>
+                <p>Spot something worth saving on your Mac? Put three fingers on the live screen and swipe down. You get a crisp full-size preview right away &mdash; tap the checkmark to keep it, or X to toss it.</p>
+              </div>
+              <span class="feature-where">3-finger swipe down on the display</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="features-group">
+          <h2 class="features-group-title">Sound</h2>
+          <ul class="features-list" role="list">
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Listen to your Mac on your phone</h3>
+                <p>Hear videos, calls, or music from your Mac right through your phone or earbuds, and mute your laptop speakers if you want the room quiet. Switch back anytime &mdash; leave the app and your Mac plays again right away; come back and your phone picks right back up.</p>
+              </div>
+              <span class="feature-where">Speaker icon in the top bar</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="features-group">
+          <h2 class="features-group-title">Everyday convenience &amp; privacy</h2>
+          <ul class="features-list" role="list">
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Wake your sleeping Mac</h3>
+                <p>If your Mac nodded off with the lid open, you don&rsquo;t have to get up. Tap Connect and the screen lights right back up for you.</p>
+              </div>
+              <span class="feature-where">Connect button on your Mac card</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Unlock with Face ID</h3>
+                <p>Optional convenience that lets Face ID type your Mac login password safely when your screen is locked &mdash; kept strictly on your own phone.</p>
+              </div>
+              <span class="feature-where">Saved Mac menu &rarr; Face ID Unlock</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Private, simple, and just yours</h3>
+                <p>No accounts, no cloud, no subscriptions. Everything stays directly between your own devices, locks itself behind Face ID whenever you step away, and lets only one phone connect at a time.</p>
+              </div>
+              <span class="feature-where">Always on automatically</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Use it away from home too</h3>
+                <p>If you use a private network app like Tailscale, you can reach your Mac from another room, office, or trip just as easily as at home.</p>
+              </div>
+              <span class="feature-where">Tap + &rarr; enter your private address</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- TV REMOTE PANEL -->
+      <div role="tabpanel" id="feat-panel-tv" aria-labelledby="feat-tab-tv" hidden="until-found">
+        <p class="features-note">Works with <strong>EShare-based Android TVs</strong> (such as the itel L4360N) &mdash; not Samsung Tizen, LG webOS, Roku, or Apple TV. Everything lives inside the same MacPeek app, on your home Wi-Fi only.</p>
+
+        <div class="features-group">
+          <h2 class="features-group-title">Navigating your TV</h2>
+          <ul class="features-list" role="list">
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Big, comfortable D-pad</h3>
+                <p>A generous thumb-friendly pad with Up, Down, Left, Right, and OK &mdash; great in the dark when you don&rsquo;t want to hunt for the plastic remote.</p>
+              </div>
+              <span class="feature-where">D-pad tab</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Smooth red pointer</h3>
+                <p>Some TV apps are much easier with a mouse. Glide a clear red pointer across the screen, tap to select, and let it quietly hide itself when you stop moving. There&rsquo;s a backup arrow built in too.</p>
+              </div>
+              <span class="feature-where">Mouse tab</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Search &amp; launch any TV app</h3>
+                <p>Browse all the apps installed on your TV in one clean grid, type to filter them fast, and tap once to open what you want to watch.</p>
+              </div>
+              <span class="feature-where">Apps tab</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="features-group">
+          <h2 class="features-group-title">Typing, volume &amp; switching</h2>
+          <ul class="features-list" role="list">
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Type with your phone keyboard</h3>
+                <p>Stop clicking one letter at a time on your TV screen. Open your normal phone keyboard to type searches, titles, or passwords in seconds.</p>
+              </div>
+              <span class="feature-where">Type button at the bottom</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Volume, mute, back, home &amp; power</h3>
+                <p>Slide smoothly to set the exact TV volume, tap mute anytime, jump back or home, and confirm before turning the TV off so you never hit it by accident.</p>
+              </div>
+              <span class="feature-where">Bottom dock &amp; top power icon</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Wake the cursor if it naps</h3>
+                <p>If your TV pauses the tiny helper app to free up memory, just tap one button and MacPeek brings your red pointer right back automatically.</p>
+              </div>
+              <span class="feature-where">Wake &amp; Reconnect in Mouse tab</span>
+            </li>
+            <li class="feature-row">
+              <div class="feature-row-main">
+                <h3>Jump straight to your Mac</h3>
+                <p>Switch cleanly from controlling your TV to checking your Mac screen without backing all the way out.</p>
+              </div>
+              <span class="feature-where">Laptop icon in the top bar</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="features-cta">
+      <p>Ready to try it? It&rsquo;s free, private, and runs straight on your own devices.</p>
+      <a href="/#setup" class="btn-primary">Get started</a>
+    </div>
+  </main>
+
+  <footer class="site-footer container">
+    <div class="footer-row">
+      <div class="footer-brand">
+        <img src="assets/icon.png" alt="" width="20" height="20" class="brand-icon">
+        <span>MacPeek &mdash; strictly local, zero dependencies.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="features.html" aria-current="page">Features</a>
+        <a href="changelog.html">Changelog</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="https://github.com/abdulwarith001/macpeek/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Theme toggle
+    const colorMeta = document.querySelector('meta[name="color-scheme"]');
+    const themeToggle = document.getElementById('theme-toggle');
+    const systemDarkMQ = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function currentScheme() {
+      const val = colorMeta?.content;
+      if (val === 'dark' || val === 'light') return val;
+      return systemDarkMQ.matches ? 'dark' : 'light';
+    }
+
+    themeToggle?.addEventListener('click', () => {
+      const next = currentScheme() === 'dark' ? 'light' : 'dark';
+      const sys = systemDarkMQ.matches ? 'dark' : 'light';
+      try {
+        if (next === sys) {
+          localStorage.removeItem('color-scheme');
+          colorMeta.content = 'light dark';
+        } else {
+          localStorage.setItem('color-scheme', next);
+          colorMeta.content = next;
+        }
+      } catch {
+        colorMeta.content = next === sys ? 'light dark' : next;
+      }
+    });
+
+    // Accessible Mac / TV Tabs (focusgroup + hidden="until-found" + beforematch)
+    const tabsRoot = document.getElementById('features-tabs');
+    if (tabsRoot) {
+      const tabs = [...tabsRoot.querySelectorAll('[role="tablist"] button, .tablist button')];
+      const panels = tabs.map((tab) => document.getElementById(tab.getAttribute('aria-controls') || tab.id.replace('tab-', 'panel-')));
+
+      function activate(index, { focus = false, updateHash = false } = {}) {
+        tabs.forEach((tab, i) => {
+          const active = i === index;
+          tab.setAttribute('aria-selected', String(active));
+          tab.tabIndex = active ? 0 : -1;
+          const panel = panels[i];
+          if (panel) {
+            if (active) panel.removeAttribute('hidden');
+            else panel.setAttribute('hidden', 'until-found');
+          }
+        });
+        if (focus) tabs[index]?.focus();
+        if (updateHash) {
+          const slug = index === 1 ? '#tv' : '#mac';
+          history.replaceState(null, '', slug);
+        }
+      }
+
+      tabs.forEach((tab, i) => {
+        const panel = panels[i];
+        if (panel) tab.setAttribute('aria-controls', panel.id);
+        tab.addEventListener('click', () => activate(i, { updateHash: true }));
+        tab.addEventListener('keydown', (e) => {
+          let next = -1;
+          if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+          else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = tabs.length - 1;
+          if (next !== -1) {
+            e.preventDefault();
+            activate(next, { focus: true, updateHash: true });
+          }
+        });
+        panel?.addEventListener('beforematch', () => activate(i, { updateHash: true }));
+      });
+
+      const initialIndex = window.location.hash === '#tv' ? 1 : 0;
+      activate(initialIndex);
+    }
+  </script>
+</body>
+</html>

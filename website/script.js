@@ -989,3 +989,37 @@ if (bpRunway && bpFrame && bpContent && bpBolt && !prefersReduced) {
   window.addEventListener('scroll', () => scheduleReveal(false), { passive: true });
   window.addEventListener('resize', () => scheduleReveal(true), { passive: true });
 }
+
+// 3.5 Animated Highlights: Pause/Play Motion Toggle + IntersectionObserver Reveal Fallback
+const hlSection = document.getElementById('highlights');
+const hlMotionToggle = document.getElementById('hl-motion-toggle');
+const hlMotionLabel = hlMotionToggle?.querySelector('.hl-motion-label');
+
+hlMotionToggle?.addEventListener('click', () => {
+  const paused = hlSection?.classList.toggle('is-paused') ?? false;
+  hlMotionToggle.setAttribute('aria-pressed', String(paused));
+  hlMotionToggle.setAttribute('aria-label', paused ? 'Play feature animations' : 'Pause feature animations');
+  if (hlMotionLabel) hlMotionLabel.textContent = paused ? 'Play motion' : 'Pause motion';
+});
+
+const hlCards = [...document.querySelectorAll('[data-hl-reveal]')];
+const supportsViewTimeline =
+  typeof CSS !== 'undefined' &&
+  CSS.supports('(animation-timeline: view()) and (animation-range: entry)');
+
+if (hlCards.length && !supportsViewTimeline && !prefersReduced) {
+  hlCards.forEach((card) => card.classList.add('hl-pre-reveal'));
+  const hlObserver = new IntersectionObserver(
+    (entries, observer) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.remove('hl-pre-reveal');
+          entry.target.classList.add('hl-revealed');
+          observer.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.14 }
+  );
+  hlCards.forEach((card) => hlObserver.observe(card));
+}

@@ -30,12 +30,13 @@
   <meta name="twitter:description" content="Tactile 60 fps remote control between your iPhone and Mac. Zero cloud, zero dependencies, MIT open source.">
   <meta name="twitter:image" content="https://macpeek.enigmare.xyz/assets/og.png">
   <meta name="twitter:image:alt" content="MACPEEK">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="apple-touch-icon" href="assets/icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geom:wght@300..900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=17">
+  <link rel="stylesheet" href="styles.css?v=19">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -48,6 +49,7 @@
       </a>
       <nav class="nav" aria-label="Primary">
         <a href="#capabilities">Overview</a>
+        <a href="features.html">Features</a>
         <a href="#specs">Specs</a>
         <a href="#setup">Setup</a>
         <a href="changelog.html">Changelog</a>
@@ -438,6 +440,110 @@
       </div>
     </section>
 
+    <!-- 3.5 Animated 3-Feature Mac Highlights -->
+    <section id="highlights" class="section highlights-section" aria-labelledby="highlights-heading">
+      <div class="container">
+        <div class="highlights-head">
+          <div>
+            <p class="chapter-index">Mac Highlights</p>
+            <h2 id="highlights-heading">Three things you&rsquo;ll use<br>every single day.</h2>
+          </div>
+          <div class="highlights-head-actions">
+            <button type="button" class="hl-motion-toggle" id="hl-motion-toggle" aria-pressed="false" aria-label="Pause feature animations">
+              <svg class="hl-ico-pause" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></svg>
+              <svg class="hl-ico-play" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.8a.6.6 0 0 1 .9-.52l8.2 4.92a.6.6 0 0 1 0 1.04l-8.2 4.92a.6.6 0 0 1-.9-.52V2.8z"/></svg>
+              <span class="hl-motion-label">Pause motion</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="highlights-grid" id="highlights-grid">
+          <!-- Feature 1: Trackpad, Clicks & Keyboard -->
+          <article class="hl-card" data-hl-reveal>
+            <div class="hl-visual hl-vis-trackpad" aria-hidden="true">
+              <div class="hl-tp-surface">
+                <span class="hl-tp-grid"></span>
+                <span class="hl-tp-cursor"></span>
+              </div>
+              <div class="hl-tp-bar">
+                <span class="hl-tp-btn hl-tp-left">Left</span>
+                <span class="hl-tp-btn hl-tp-kbd">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="3.5" width="13" height="9" rx="1.8"/><path d="M4 6.5h1m2 0h1m2 0h1M4.5 9.5h7"/></svg>
+                </span>
+                <span class="hl-tp-btn hl-tp-right">Right</span>
+              </div>
+            </div>
+            <div class="hl-copy">
+              <span class="hl-index">01</span>
+              <h3>A real trackpad, right in your hand.</h3>
+              <p>Move your Mac&rsquo;s pointer smoothly from anywhere in the room. Tap Left or Right to click, scroll with two fingers, and pop open the keyboard right between them whenever you need to type.</p>
+            </div>
+          </article>
+
+          <!-- Feature 2: Two-Way Files & Peek -->
+          <article class="hl-card" data-hl-reveal>
+            <div class="hl-visual hl-vis-files" aria-hidden="true">
+              <div class="hl-file-stage">
+                <div class="hl-file-row">
+                  <span class="hl-file-thumb"></span>
+                  <span class="hl-file-lines"><i></i><b></b></span>
+                  <span class="hl-file-arrow">⇅</span>
+                </div>
+                <div class="hl-file-row hl-file-row-dim">
+                  <span class="hl-file-thumb hl-thumb-doc"></span>
+                  <span class="hl-file-lines"><i></i><b></b></span>
+                </div>
+                <div class="hl-peek-card">
+                  <span class="hl-peek-preview"></span>
+                  <span class="hl-peek-meta">
+                    <i></i>
+                    <span>Save</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div class="hl-copy">
+              <span class="hl-index">02</span>
+              <h3>Send files both ways. Peek first.</h3>
+              <p>Need to drop a photo onto your laptop, or grab a file sitting on your Mac? Browse your folders live from your phone, press and hold anything to take a quick look first, then tap to save it.</p>
+            </div>
+          </article>
+
+          <!-- Feature 3: Mac Audio on iPhone -->
+          <article class="hl-card" data-hl-reveal>
+            <div class="hl-visual hl-vis-audio" aria-hidden="true">
+              <div class="hl-audio-stage">
+                <div class="hl-audio-dev hl-audio-mac">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M1.5 20h21"/></svg>
+                  <span>Mac</span>
+                </div>
+                <div class="hl-audio-waves">
+                  <i></i><i></i><i></i><i></i><i></i>
+                </div>
+                <div class="hl-audio-dev hl-audio-phone">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/></svg>
+                  <span>iPhone</span>
+                </div>
+              </div>
+              <div class="hl-audio-pill">
+                <span class="hl-audio-dot"></span>
+                <span class="hl-audio-status">Switching back &amp; forth</span>
+              </div>
+            </div>
+            <div class="hl-copy">
+              <span class="hl-index">03</span>
+              <h3>Listen to your Mac on your phone.</h3>
+              <p>Watching something across the room or want quiet late at night? Send your Mac&rsquo;s sound right to your phone, hush your laptop speakers, and switch back anytime &mdash; effortlessly.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="highlights-footer">
+          <a href="features.html" class="hl-all-link">See everything MacPeek can do <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+    </section>
+
     <!-- 4. Calm Architecture & Security Inspector (pinned runway with machined steel bolt reveal + reading hold) -->
     <section id="specs" class="blueprint-section" aria-labelledby="specs-heading">
       <div class="bp-runway" id="bp-runway">
@@ -638,6 +744,7 @@
       </div>
       <div class="footer-links">
         <a href="https://github.com/abdulwarith001/macpeek" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="features.html">Features</a>
         <a href="changelog.html">Changelog</a>
         <a href="privacy.html">Privacy</a>
         <a href="https://github.com/abdulwarith001/macpeek/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>
@@ -645,6 +752,6 @@
     </div>
   </footer>
 
-  <script src="script.js?v=15" defer></script>
+  <script src="script.js?v=16" defer></script>
 </body>
 </html>

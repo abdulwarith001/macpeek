@@ -312,6 +312,8 @@ struct RemoteSessionView: View {
         .sheet(isPresented: $showSettingsSheet) {
             SessionSettingsSheet(
                 hostName: target.displayName,
+                savedMacID: target.savedMacID,
+                hasSavedUnlockPassword: $hasSavedUnlockPassword,
                 isConnected: isConnected,
                 streamClient: streamClient,
                 orientationMode: orientationMode,
@@ -1336,6 +1338,8 @@ private final class MacAudioPlayer {
 
 private struct SessionSettingsSheet: View {
     let hostName: String
+    let savedMacID: UUID?
+    @Binding var hasSavedUnlockPassword: Bool
     let isConnected: Bool
     let streamClient: StreamClient
     let orientationMode: SessionOrientationMode
@@ -1468,6 +1472,24 @@ private struct SessionSettingsSheet: View {
                         }
                     }
                 }
+
+                if let savedMacID {
+                    Section("Security") {
+                        NavigationLink {
+                            FaceIDUnlockSettingsView(
+                                macID: savedMacID,
+                                hasSavedPassword: $hasSavedUnlockPassword
+                            )
+                        } label: {
+                            HStack {
+                                Label("Face ID Unlock", systemImage: "faceid")
+                                Spacer()
+                                Text(hasSavedUnlockPassword ? "Saved" : "Off")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
             .navigationTitle(hostName)
             .navigationBarTitleDisplayMode(.inline)
@@ -1485,6 +1507,152 @@ private struct SessionSettingsSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)
+    }
+}
+
+private struct FaceIDUnlockSettingsView: View {
+    let macID: UUID
+    @Binding var hasSavedPassword: Bool
+
+    @State private var macPasswordInput = ""
+    @State private var isAuthenticating = false
+    @FocusState private var isPasswordFieldFocused: Bool
+    @State private var toast: (message: String, isError: Bool)?
+    @State private var toastTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Form {
+                Section {
+                    if hasSavedPassword {
+                        Label("Saved with Face ID", systemImage: "faceid")
+                            .font(.subheadline)
+                            .foregroundStyle(.green)
+                    }
+
+                    SecureField(
+                        hasSavedPassword ? "New Mac login password" : "Mac login password",
+                        text: $macPasswordInput
+                    )
+                    .textContentType(.password)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .focused($isPasswordFieldFocused)
+                } footer: {
+                    Text("Stored only on this iPhone, locked to your current Face ID. Never synced to iCloud.")
+                }
+
+                if hasSavedPassword {
+                    Section {
+                        Button("Remove Saved Password", role: .destructive) {
+                            removePassword()
+                        }
+                        .disabled(isAuthenticating)
+                    }
+                }
+            }
+
+            if let toast {
+                Text(toast.message)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(
+                        toast.isError ? Color.red.opacity(0.9) : Color.black.opacity(0.86),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.5)
+                    )
+                    .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .navigationTitle("Face ID Unlock")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Save") {
+                    savePassword()
+                }
+                .fontWeight(.semibold)
+                .disabled(macPasswordInput.isEmpty || isAuthenticating)
+            }
+        }
+        .onDisappear {
+            toastTask?.cancel()
+        }
+    }
+
+    private func showToast(_ message: String, isError: Bool = false) {
+        toastTask?.cancel()
+        withAnimation(.snappy(duration: 0.22)) {
+            toast = (message, isError)
+        }
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                toast = nil
+            }
+        }
+    }
+
+    private func savePassword() {
+        guard !isAuthenticating else { return }
+        let pendingPassword = macPasswordInput
+        guard !pendingPassword.isEmpty else { return }
+
+        isAuthenticating = true
+        isPasswordFieldFocused = false
+        let reason = hasSavedPassword
+            ? "Confirm with Face ID to update your saved Mac password."
+            : "Confirm with Face ID to save your Mac password."
+
+        Task { @MainActor in
+            defer { isAuthenticating = false }
+            do {
+                try await KeychainStore.authenticateBiometrics(reason: reason)
+                try KeychainStore.saveMacPassword(pendingPassword, for: macID)
+                macPasswordInput = ""
+                hasSavedPassword = true
+                showToast("Password saved")
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch KeychainError.authenticationCancelled {
+                // User dismissed Face ID prompt; keep current state quietly.
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+        }
+    }
+
+    private func removePassword() {
+        guard !isAuthenticating else { return }
+        isAuthenticating = true
+
+        Task { @MainActor in
+            defer { isAuthenticating = false }
+            do {
+                try await KeychainStore.authenticateBiometrics(
+                    reason: "Confirm with Face ID to remove your saved Mac password."
+                )
+                try KeychainStore.deleteMacPassword(for: macID)
+                macPasswordInput = ""
+                hasSavedPassword = false
+                showToast("Password removed")
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch KeychainError.authenticationCancelled {
+                // User dismissed Face ID prompt; keep current state quietly.
+            } catch {
+                showToast(error.localizedDescription, isError: true)
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+        }
     }
 }
 

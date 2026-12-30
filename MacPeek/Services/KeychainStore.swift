@@ -142,6 +142,32 @@ enum KeychainStore {
 
     // MARK: - Face ID–Protected Mac Unlock Password
 
+    /// Verifies strict Face ID ownership before mutating a saved Mac unlock password.
+    static func authenticateBiometrics(reason: String) async throws {
+        let context = LAContext()
+        context.localizedFallbackTitle = ""
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
+            throw KeychainError.biometryUnavailable(
+                authError?.localizedDescription ?? "Enable Face ID and a device passcode to manage the Mac unlock password."
+            )
+        }
+
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+            guard ok else {
+                throw KeychainError.authenticationCancelled
+            }
+        } catch let error as LAError {
+            switch error.code {
+            case .userCancel, .appCancel, .systemCancel:
+                throw KeychainError.authenticationCancelled
+            default:
+                throw KeychainError.biometryUnavailable(error.localizedDescription)
+            }
+        }
+    }
+
     static func saveMacPassword(_ password: String, for macID: UUID) throws {
         var data = Data(password.utf8)
         defer {

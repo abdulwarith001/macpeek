@@ -10,15 +10,16 @@ Before changing any files or running build commands, **ask the user which setup 
 2. **Android TV Remote only** (optional EShare-based TV remote + `MacPeekTV` Android helper APK)
 3. **Both** (Mac Remote + Android TV Remote)
 
-Then read [ARCHITECTURE.md](ARCHITECTURE.md) and [SETUP.md](SETUP.md) and walk the user through their chosen path step by step.
+Then read [ARCHITECTURE.md](ARCHITECTURE.md), [FEATURES.md](FEATURES.md), and [SETUP.md](SETUP.md) and walk the user through their chosen path step by step.
 
 ## What This Repo Contains
-- `MacPeek/` — iOS 17+ SwiftUI app (Mac screen mirroring/control, Face ID / Passcode lock, Wake-on-LAN, plus optional `MacPeek/TV/` remote UI).
-- `MacPeekHost/` — macOS 14+ menu-bar host (`ScreenCaptureKit` + `VideoToolbox` H.264, `CGEvent` input injection, automatic display wake on connect).
-- `Shared/` — Shared binary protocol, codecs, TLS `ECDHE-PSK` helpers, and MAC address validation (`StreamProtocol.swift`).
+- `MacPeek/` — iOS 17+ SwiftUI app (Mac screen mirroring/control, audio streaming, two-way files/search, 3-finger screenshots, auto-orientation, Apps switcher, Face ID–gated Terminal, System monitor, Keep Mac Awake, Face ID / Passcode lock, Wake-on-LAN, plus optional `MacPeek/TV/` remote UI).
+- `MacPeek/Views/ProductivityViews.swift` — Native `MacTerminalView`, `MacAppSwitcherView` (lazy cached icons + collapsible sections), `MacSystemMonitorView` (grouped app memory), and `KeepMacAwakeView`.
+- `MacPeekHost/` — macOS 14+ menu-bar host (`ScreenCaptureKit` + `VideoToolbox` H.264, `CGEvent` input injection, audio capture, auto display wake, `SystemTools.swift`, `TerminalSession.swift`).
+- `Shared/` — Shared binary protocol, codecs, TLS `ECDHE-PSK` helpers, path/query sanitizers, and MAC address validation (`StreamProtocol.swift`).
 - `MacPeekTests/` — Unit tests (`StreamProtocolTests.swift`).
 - `MacPeekTV/` — Optional pure-Java Android helper APK (~29 KB, no Gradle) for EShare-based Android TVs (tested on itel L4360N / Android 14 Go / Hi3751V350).
-- `website/` — Static marketing site for `macpeek.enigmare.xyz` (Netlify). Leave it untouched during app setup.
+- `website/` — Static marketing site for `macpeek.enigmare.xyz` (Netlify): `index.html`, `features.html`, `changelog.html`, `privacy.html`, and SVG/PNG brand assets. Leave it untouched during app setup.
 
 ## Hard Rules for Agents
 - **Zero third-party dependencies:** Keep `MacPeek`, `MacPeekHost`, and `MacPeekTV` free of external packages.
@@ -30,7 +31,8 @@ Then read [ARCHITECTURE.md](ARCHITECTURE.md) and [SETUP.md](SETUP.md) and walk t
 - **Explain before editing:** Explain any bundle ID, signing team, or code changes to the user before applying them.
 - **Keep `MacPeekHost` standalone:** Copy `MacPeekHost.app` to `/Applications/MacPeekHost.app` so it runs independently of Xcode.
 - **Clean up temporary DerivedData:** Use `/tmp/MacPeekDD` (or similar) and remove it after installing.
-- **Keep the changelog current:** Whenever shipping a user-facing feature, security change, or notable fix, add a concise entry (date, short summary, and commit link if pushed) to `website/changelog.html`.
+- **Keep docs & changelog current:** Whenever shipping a user-facing feature, security change, or notable fix, update [FEATURES.md](FEATURES.md), [website/features.html](website/features.html) (plain-English user copy), and add a concise entry (date, short summary, and commit link if pushed) to `website/changelog.html`.
+- **Check explicitly declined items:** Read [FEATURES.md](FEATURES.md) before proposing or re-adding features (for example: no `Compose Text` pad, no iPhone mic → Mac, no upload confirmation alert).
 
 ## Key Commands (Reference)
 - **Run unit tests (iOS Simulator — pick any installed iPhone from `xcrun simctl list devices available`):**
@@ -53,4 +55,7 @@ Then read [ARCHITECTURE.md](ARCHITECTURE.md) and [SETUP.md](SETUP.md) and walk t
 
 ## Security Notes
 - Never bypass or weaken `AppLockManager` (Face ID / Passcode lock), TLS `ECDHE-PSK`, or Keychain storage unless the user explicitly asks.
+- When running an in-app Face ID prompt (`KeychainStore.authenticateBiometrics` or `readMacPasswordData`), always keep `AppLockManager.beginInAppBiometry()` / `endInAppBiometry()` balanced so `.inactive` does not cover the active prompt while `.background` still locks immediately.
+- Keep `MacTerminalView` gated behind live Face ID with background wipe/re-lock, output throttling, process-group teardown, and `~`-scoped Spotlight search filtering (`.ssh`, `.git`, top-level `Library`/`Applications` blocked).
+- Remember `Allow Remote Terminal` on `MacPeekHost` is a convenience/visibility toggle, not a hard boundary against an already-paired device with full screen control — the real boundary is the paired 256-bit key, single-phone lock, and revoking untrusted devices.
 - When guiding Android `adb` setup for `MacPeekTV`, always remind the user to turn **USB debugging OFF** once setup is finished.

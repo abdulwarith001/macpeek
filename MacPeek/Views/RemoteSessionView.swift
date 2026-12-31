@@ -619,12 +619,26 @@ struct RemoteSessionView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var activeRouteLabel: String? {
+        if target.endpoint != nil {
+            return "Local"
+        }
+        if let host = target.host, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return SavedMac.isTailscaleHost(host) ? "Tailscale" : "Direct"
+        }
+        return nil
+    }
+
     private var sessionSubtitle: String {
         switch streamClient.state {
         case .idle, .connecting: return "Connecting…"
         case .authenticating: return "Authenticating…"
         case .initializing: return "Starting stream…"
-        case .connected(_, let w, let h): return "\(w)×\(h)"
+        case .connected(_, let w, let h):
+            if let route = activeRouteLabel {
+                return "\(w)×\(h) • \(route)"
+            }
+            return "\(w)×\(h)"
         case .disconnected: return "Disconnected"
         case .failed: return "Connection error"
         }

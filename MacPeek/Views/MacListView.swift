@@ -626,7 +626,9 @@ struct MacListView: View {
 
     private var hasOfflinePairedMac: Bool {
         savedStore.macs.contains { mac in
-            mac.bonjourServiceName != nil && bonjour.matches(serviceName: mac.bonjourServiceName, savedName: mac.name) == nil
+            mac.bonjourServiceName != nil
+                && !mac.hasDirectHost
+                && bonjour.matches(serviceName: mac.bonjourServiceName, savedName: mac.name) == nil
         }
     }
 
@@ -634,13 +636,15 @@ struct MacListView: View {
         let hasKey = (try? KeychainStore.readCredential(for: mac.id)) != nil
         let isBonjourMac = (mac.bonjourServiceName != nil)
         let isOnline = isNetworkAvailable && isBonjourMac && (bonjour.matches(serviceName: mac.bonjourServiceName, savedName: mac.name) != nil)
+        let hasFallbackHost = mac.hasDirectHost
+        let isReachableViaHost = isNetworkAvailable && !isOnline && hasFallbackHost
         let isWaking = wakingMacID == mac.id
-        let canWake = isNetworkAvailable && isBonjourMac && !isOnline && !mac.normalizedWakeAddresses.isEmpty
+        let canWake = isNetworkAvailable && isBonjourMac && !isOnline && !hasFallbackHost && !mac.normalizedWakeAddresses.isEmpty
 
         return HStack(spacing: 12) {
-            Image(systemName: isOnline ? "macbook.and.iphone" : (isWaking ? "power.circle" : "desktopcomputer"))
+            Image(systemName: isOnline ? "macbook.and.iphone" : (isWaking ? "power.circle" : (isReachableViaHost && mac.isTailscaleHost ? "network" : "desktopcomputer")))
                 .font(.title3)
-                .foregroundStyle(isOnline ? .green : (isWaking ? .orange : .secondary))
+                .foregroundStyle(isOnline ? .green : (isWaking ? .orange : (isReachableViaHost && mac.isTailscaleHost ? .teal : .secondary)))
                 .frame(width: 28)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -659,9 +663,20 @@ struct MacListView: View {
                     if isWaking {
                         Text("Sending wake signal…")
                             .foregroundStyle(.orange)
+                    } else if isOnline {
+                        Text("Local Wi-Fi")
+                            .foregroundStyle(.green)
+                    } else if hasFallbackHost {
+                        if mac.isTailscaleHost {
+                            Text("Tailscale")
+                                .foregroundStyle(.teal)
+                        } else {
+                            Text(mac.trimmedHost)
+                                .foregroundStyle(.secondary)
+                        }
                     } else {
-                        Text(mac.bonjourServiceName != nil ? (isOnline ? "Online" : "Offline") : mac.host)
-                            .foregroundStyle(mac.bonjourServiceName != nil ? (isOnline ? .green : .secondary) : .secondary)
+                        Text("Offline")
+                            .foregroundStyle(.secondary)
                     }
                     if let last = mac.lastConnected, !isWaking {
                         Text("•")
@@ -692,7 +707,7 @@ struct MacListView: View {
             } else {
                 Text(hasKey ? "Connect" : "Pair")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle((isOnline || !isBonjourMac) && isNetworkAvailable ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .foregroundStyle((isOnline || hasFallbackHost) && isNetworkAvailable ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             }
         }
         .contentShape(Rectangle())
@@ -753,7 +768,8 @@ struct MacListView: View {
 
     private func connectToSavedMac(_ mac: SavedMac) {
         let liveEndpoint = bonjour.matches(serviceName: mac.bonjourServiceName, savedName: mac.name)?.endpoint
-        if mac.bonjourServiceName != nil && liveEndpoint == nil {
+        let directHost = mac.hasDirectHost ? mac.trimmedHost : nil
+        if liveEndpoint == nil && directHost == nil {
             bonjour.start(userInitiated: true)
             if mac.normalizedWakeAddresses.isEmpty {
                 alertMessage = "\(mac.name) isn't visible on Wi-Fi right now. Connect once while your Mac is awake to enable Wake-on-LAN, and make sure MacPeek Host is open."
@@ -771,12 +787,11 @@ struct MacListView: View {
             return
         }
 
-        let manualHost = mac.bonjourServiceName == nil ? mac.host : nil
         if let credential {
             activeSession = ActiveSessionTarget(
                 displayName: mac.name,
                 endpoint: liveEndpoint,
-                host: liveEndpoint == nil ? manualHost : nil,
+                host: liveEndpoint == nil ? directHost : nil,
                 port: mac.port,
                 savedMacID: mac.id,
                 authMode: .device(credential),
@@ -786,9 +801,9 @@ struct MacListView: View {
         } else {
             pendingPrompt = PendingConnectionPrompt(
                 displayName: mac.name,
-                subtitle: liveEndpoint != nil ? "Online on local Wi-Fi" : "\(mac.host):\(mac.port)",
+                subtitle: liveEndpoint != nil ? "Online on local Wi-Fi" : "\(mac.trimmedHost):\(mac.port)",
                 endpoint: liveEndpoint,
-                host: liveEndpoint == nil ? manualHost : nil,
+                host: liveEndpoint == nil ? directHost : nil,
                 port: mac.port,
                 bonjourServiceName: mac.bonjourServiceName,
                 existingMac: mac,
@@ -833,8 +848,12 @@ struct MacListView: View {
         credential: PairedCredential,
         rememberDevice: Bool
     ) {
-        let incomingServiceName = prompt.bonjourServiceName ?? payload.serviceName
-        let incomingHost = resolvedHost ?? prompt.host ?? payload.hosts.first ?? ""
+        let trimmedPromptHost = prompt.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isManualEntry = !trimmedPromptHost.isEmpty
+        let incomingServiceName = isManualEntry ? nil : (prompt.bonjourServiceName ?? payload.serviceName)
+        let incomingHost = isManualEntry
+            ? trimmedPromptHost
+            : (resolvedHost ?? payload.hosts.first ?? "")
         let existingMatch = prompt.existingMac ?? matchingSavedMacForPairing(
             name: payload.name,
             serviceName: incomingServiceName,
@@ -843,7 +862,9 @@ struct MacListView: View {
         )
 
         let displayName = existingMatch?.name ?? payload.name
-        let serviceName = existingMatch?.bonjourServiceName ?? incomingServiceName
+        let serviceName = isManualEntry
+            ? existingMatch?.bonjourServiceName
+            : (existingMatch?.bonjourServiceName ?? incomingServiceName)
         let effectiveHost = !incomingHost.isEmpty ? incomingHost : (existingMatch?.host ?? "")
         let effectivePort = payload.port
         var savedID = existingMatch?.id

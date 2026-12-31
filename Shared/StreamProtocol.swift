@@ -1392,6 +1392,9 @@ enum StreamTLS {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = 4
+        tcpOptions.keepaliveInterval = 2
+        tcpOptions.keepaliveCount = 3
 
         let tlsOptions = NWProtocolTLS.Options()
         let secOptions = tlsOptions.securityProtocolOptions

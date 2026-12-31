@@ -31,6 +31,38 @@ struct SavedMac: Identifiable, Codable, Equatable, Hashable {
     var normalizedWakeAddresses: [String] {
         StreamCodec.normalizedUniqueMACAddresses(macAddresses ?? [])
     }
+
+    var trimmedHost: String {
+        host.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var hasDirectHost: Bool {
+        !trimmedHost.isEmpty
+    }
+
+    var isTailscaleHost: Bool {
+        Self.isTailscaleHost(trimmedHost)
+    }
+
+    /// True for Tailscale's RFC 6598 CGNAT IPv4 range (`100.64.0.0/10`) or `.ts.net` MagicDNS names.
+    static func isTailscaleHost(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty else { return false }
+        if host.hasSuffix(".ts.net") {
+            return true
+        }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4,
+              let first = Int(octets[0]),
+              let second = Int(octets[1]),
+              let third = Int(octets[2]),
+              let fourth = Int(octets[3]),
+              (0...255).contains(third),
+              (0...255).contains(fourth) else {
+            return false
+        }
+        return first == 100 && (64...127).contains(second)
+    }
 }
 
 @MainActor

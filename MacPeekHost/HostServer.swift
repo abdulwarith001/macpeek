@@ -435,20 +435,50 @@ final class HostServer {
                     return
                 }
 
+                var isConnectionDead = false
+                let deadLock = NSLock()
+                let markDead: @Sendable () -> Void = {
+                    deadLock.lock()
+                    isConnectionDead = true
+                    deadLock.unlock()
+                }
+                let checkDead: @Sendable () -> Bool = {
+                    deadLock.lock()
+                    defer { deadLock.unlock() }
+                    return isConnectionDead
+                }
+                let triggerDisconnect: @Sendable () -> Void = { [weak self] in
+                    markDead()
+                    Task { @MainActor [weak self] in
+                        guard let self, self.activeConnection === connection else { return }
+                        self.disconnectActiveClient()
+                    }
+                }
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .failed, .cancelled:
+                        triggerDisconnect()
+                    default:
+                        break
+                    }
+                }
+
                 let streamer = ScreenStreamer(
                     onConfig: { sps, pps in
-                        Self.send(StreamCodec.encodeVideoConfig(sps: sps, pps: pps), on: connection)
+                        Self.send(StreamCodec.encodeVideoConfig(sps: sps, pps: pps), on: connection, onFailure: triggerDisconnect)
                     },
                     onFrame: { isKeyframe, ptsUS, avccData in
                         Self.send(
                             StreamCodec.encodeVideoFrame(isKeyframe: isKeyframe, ptsMicroseconds: ptsUS, avccData: avccData),
-                            on: connection
+                            on: connection,
+                            onFailure: triggerDisconnect
                         )
                     },
                     onAudioFrame: { sampleRate, channels, pcmData in
                         Self.send(
                             StreamCodec.encodeAudioFrame(sampleRate: sampleRate, channels: channels, pcmData: pcmData),
-                            on: connection
+                            on: connection,
+                            onFailure: triggerDisconnect
                         )
                     },
                     onError: { [weak self] errMsg in
@@ -474,8 +504,12 @@ final class HostServer {
                     connection.cancel()
                     return
                 }
+                if checkDead() {
+                    await streamer.stop()
+                    return
+                }
                 let claimed = await MainActor.run { [weak self] () -> Bool in
-                    guard let self else { return false }
+                    guard let self, !checkDead() else { return false }
                     // Re-check atomically in case another phone claimed the slot during capture startup.
                     if let activeID = self.connectedDeviceID,
                        self.activeConnection != nil,
@@ -494,12 +528,14 @@ final class HostServer {
                 }
                 guard claimed else {
                     await streamer.stop()
-                    let owner = await self?.activeSessionOwnerName(excluding: authenticatedDeviceID) ?? "another device"
-                    Self.send(
-                        StreamCodec.encodeError("Your Mac is already connected to \(owner). Disconnect it first."),
-                        on: connection
-                    )
-                    connection.cancel()
+                    if !checkDead() {
+                        let owner = await self?.activeSessionOwnerName(excluding: authenticatedDeviceID) ?? "another device"
+                        Self.send(
+                            StreamCodec.encodeError("Your Mac is already connected to \(owner). Disconnect it first."),
+                            on: connection
+                        )
+                        connection.cancel()
+                    }
                     return
                 }
 
@@ -520,8 +556,15 @@ final class HostServer {
                     guard let msgType = StreamMessageType(rawValue: msgRaw) else { continue }
                     await self?.handleClientMessage(type: msgType, payload: body, streamer: streamer, connection: connection)
                 }
+                await MainActor.run { [weak self] in
+                    guard let self, self.activeConnection === connection else { return }
+                    self.disconnectActiveClient()
+                }
             } catch is CancellationError {
-                // Normal disconnect
+                await MainActor.run { [weak self] in
+                    guard let self, self.activeConnection === connection else { return }
+                    self.disconnectActiveClient()
+                }
             } catch let error as NWError {
                 if case .tls = error {
                     await self?.recordAuthFailure(context: "Rejected invalid PIN or revoked key")
@@ -1778,8 +1821,16 @@ final class HostServer {
         }
     }
 
-    private nonisolated static func send(_ data: Data, on connection: NWConnection) {
-        connection.send(content: data, completion: .contentProcessed { _ in })
+    private nonisolated static func send(
+        _ data: Data,
+        on connection: NWConnection,
+        onFailure: (@Sendable () -> Void)? = nil
+    ) {
+        connection.send(content: data, completion: .contentProcessed { error in
+            if error != nil {
+                onFailure?()
+            }
+        })
     }
 
     private nonisolated static func waitForReady(

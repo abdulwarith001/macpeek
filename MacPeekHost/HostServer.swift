@@ -75,6 +75,7 @@ final class HostServer {
     @ObservationIgnored private var pinRotationTask: Task<Void, Never>?
     @ObservationIgnored private var lockStateTask: Task<Void, Never>?
     @ObservationIgnored private var cursorSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var lastClientPointerMoveAt: CFAbsoluteTime = 0
     @ObservationIgnored private var isProcessingUnlock = false
     @ObservationIgnored private var mutedOutputDeviceID: AudioDeviceID?
     @ObservationIgnored private var savedOutputMuteState: UInt32?
@@ -799,6 +800,7 @@ final class HostServer {
             guard payload.count == 8 else { return }
             let x = StreamCodec.readFloat32BE(payload, at: 0)
             let y = StreamCodec.readFloat32BE(payload, at: 4)
+            lastClientPointerMoveAt = CFAbsoluteTimeGetCurrent()
             InputInjector.moveMouse(xNorm: x, yNorm: y, draggingButton: heldDragButton)
 
         case .pointerButton:
@@ -1918,7 +1920,8 @@ final class HostServer {
             var lastSent: (x: Float, y: Float)?
             while !Task.isCancelled {
                 guard let self, self.activeConnection === connection else { break }
-                if let pos = InputInjector.currentNormalizedCursorPosition {
+                if CFAbsoluteTimeGetCurrent() - self.lastClientPointerMoveAt >= 0.25,
+                   let pos = InputInjector.currentNormalizedCursorPosition {
                     let changed: Bool
                     if let prev = lastSent {
                         changed = abs(prev.x - pos.xNorm) > 0.001 || abs(prev.y - pos.yNorm) > 0.001

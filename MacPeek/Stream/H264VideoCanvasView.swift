@@ -9,6 +9,7 @@ import UIKit
 final class RemoteCursorController {
     private(set) var point: CGPoint = .zero
     private(set) var desktopSize: CGSize = .zero
+    private var lastLocalMoveTime: CFAbsoluteTime = 0
     var onPointChanged: ((CGPoint) -> Void)?
 
     func setDesktopSize(_ size: CGSize) {
@@ -27,8 +28,13 @@ final class RemoteCursorController {
         onPointChanged?(point)
     }
 
-    func moveToNormalized(xNorm: Float, yNorm: Float) {
+    /// Applies a host-reported cursor position only after local touch movement settles,
+    /// preventing stale 20 Hz echoes from snapping the overlay backward mid-drag.
+    func applyRemoteNormalizedPosition(xNorm: Float, yNorm: Float) {
         guard desktopSize.width > 0, desktopSize.height > 0 else { return }
+        if CFAbsoluteTimeGetCurrent() - lastLocalMoveTime < 0.25 {
+            return
+        }
         let x = CGFloat(max(0, min(1, xNorm))) * desktopSize.width
         let y = CGFloat(max(0, min(1, yNorm))) * desktopSize.height
         point = clamp(CGPoint(x: x, y: y))
@@ -36,6 +42,7 @@ final class RemoteCursorController {
     }
 
     func moveBy(dx: CGFloat, dy: CGFloat) -> CGPoint {
+        lastLocalMoveTime = CFAbsoluteTimeGetCurrent()
         point = clamp(CGPoint(x: point.x + dx, y: point.y + dy))
         onPointChanged?(point)
         return point
@@ -775,6 +782,8 @@ final class H264CanvasContainerView: UIView {
 
         cursorLayer.isHidden = true
         cursorLayer.anchorPoint = .zero
+        cursorLayer.contentsScale = UIScreen.main.scale
+        cursorLayer.shouldRasterize = false
         cursorLayer.lineJoin = .round
         cursorLayer.lineCap = .round
         cursorLayer.shadowColor = UIColor.black.cgColor

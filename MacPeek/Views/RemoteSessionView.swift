@@ -797,7 +797,7 @@ struct RemoteSessionView: View {
             audioPlayer.enqueue(sampleRate: sampleRate, channels: channels, pcmData: pcmData)
         }
         streamClient.onRemoteCursorPosition = { [cursorController] xNorm, yNorm in
-            cursorController.moveToNormalized(xNorm: xNorm, yNorm: yNorm)
+            cursorController.applyRemoteNormalizedPosition(xNorm: xNorm, yNorm: yNorm)
         }
         if let endpoint = target.endpoint {
             streamClient.connect(endpoint: endpoint, authMode: target.authMode)

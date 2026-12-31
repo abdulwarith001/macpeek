@@ -185,7 +185,7 @@ struct RemoteSessionView: View {
                 }
                 .ignoresSafeArea(edges: (isConnected && touchMode && isCurrentlyLandscape) ? .vertical : [])
 
-                if showKeyBar && isConnected {
+                if (keyboardActive || showKeyBar) && isConnected {
                     MacKeyBarView(
                         activeModifiers: $activeModifiers,
                         onTapKey: { keysym in

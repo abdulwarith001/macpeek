@@ -452,9 +452,9 @@ private enum HelpCatalog {
             summary: "Type straight into your Mac and press shortcuts like Command+C, ⌘Tab, or Escape.",
             location: "Keyboard button on the trackpad or floating pill, plus Settings → Controls",
             steps: [
-                "Tap the keyboard button to bring up your iPhone keyboard and type directly on your Mac.",
-                "Press Return to finish and tuck the keyboard away, or tap anywhere on the display.",
-                "Turn on Settings → Controls → Modifier Key Bar for ⌘, ⌥, ⌃, ⇧, Esc, Tab, arrows, Backspace (⌫), and Return (↩).",
+                "Tap the keyboard button to bring up your iPhone keyboard — the Modifier Key Bar (⌘, ⌥, ⌃, ⇧, Esc, Tab, arrows, ⌫, ↩) opens automatically right above it.",
+                "Press Return to finish and tuck both away, or tap anywhere on the display.",
+                "Turn on Settings → Controls → Modifier Key Bar (or the Key Bar tile in Quick Controls) if you want to pin it open without the keyboard.",
                 "The bar also includes one-tap shortcuts for ⌘Tab, ⌘Space, ⌘W, ⌘R, and Paste from your iPhone clipboard."
             ],
             tip: "Modifier keys stay armed for your next key tap and clear automatically afterward.",

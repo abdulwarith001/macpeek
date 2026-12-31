@@ -536,6 +536,7 @@ struct RemoteSessionView: View {
                         Spacer()
                         TouchModeFloatingPill(
                             isKeyboardActive: keyboardActive,
+                            isLandscape: isCurrentlyLandscape,
                             onScroll: { dy in
                                 let pt = cursorController.point
                                 let dir: CGFloat = naturalScroll ? 1 : -1
@@ -2123,6 +2124,7 @@ private struct FaceIDUnlockSettingsView: View {
 
 private struct TouchModeFloatingPill: View {
     let isKeyboardActive: Bool
+    let isLandscape: Bool
     let onScroll: (CGFloat) -> Void
     let onToggleKeyboard: () -> Void
     let onShowTrackpad: () -> Void
@@ -2132,7 +2134,7 @@ private struct TouchModeFloatingPill: View {
     @State private var isScrolling = false
     @State private var accumulatedTick: CGFloat = 0
 
-    private let wheelHeight: CGFloat = 82
+    private var wheelHeight: CGFloat { isLandscape ? 156 : 82 }
     private let ridgeSpacing: CGFloat = 11
 
     var body: some View {

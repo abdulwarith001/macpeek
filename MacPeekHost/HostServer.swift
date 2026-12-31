@@ -74,6 +74,7 @@ final class HostServer {
     @ObservationIgnored private var hasSleepAssertion = false
     @ObservationIgnored private var pinRotationTask: Task<Void, Never>?
     @ObservationIgnored private var lockStateTask: Task<Void, Never>?
+    @ObservationIgnored private var cursorSyncTask: Task<Void, Never>?
     @ObservationIgnored private var isProcessingUnlock = false
     @ObservationIgnored private var mutedOutputDeviceID: AudioDeviceID?
     @ObservationIgnored private var savedOutputMuteState: UInt32?
@@ -879,6 +880,9 @@ final class HostServer {
         case .setStreamQuality:
             handleSetStreamQuality(payload: payload, streamer: streamer, on: connection)
 
+        case .setHostCursorHidden:
+            handleSetHostCursorHidden(payload: payload, streamer: streamer, on: connection)
+
         case .searchFiles:
             handleSearchFiles(payload: payload, on: connection)
 
@@ -984,6 +988,8 @@ final class HostServer {
         isProcessingUnlock = false
         lockStateTask?.cancel()
         lockStateTask = nil
+        cursorSyncTask?.cancel()
+        cursorSyncTask = nil
         activeReceiveTask?.cancel()
         activeReceiveTask = nil
         activeConnection?.cancel()
@@ -1892,6 +1898,42 @@ final class HostServer {
                     guard let self, self.activeConnection === connection else { return }
                     self.lastError = "Unable to switch quality: \(error.localizedDescription)"
                 }
+            }
+        }
+    }
+
+    private func handleSetHostCursorHidden(payload: Data, streamer: ScreenStreamer, on connection: NWConnection) {
+        guard activeConnection === connection,
+              let hidden = StreamCodec.decodeSetHostCursorHidden(payload) else { return }
+        Task {
+            await streamer.setShowsCursor(!hidden)
+        }
+        cursorSyncTask?.cancel()
+        cursorSyncTask = nil
+        guard hidden else { return }
+
+        // Push lightweight normalized cursor position updates while the Mac cursor is hidden
+        // so physical mouse movement on the Mac stays aligned with the iPhone overlay.
+        cursorSyncTask = Task { @MainActor [weak self] in
+            var lastSent: (x: Float, y: Float)?
+            while !Task.isCancelled {
+                guard let self, self.activeConnection === connection else { break }
+                if let pos = InputInjector.currentNormalizedCursorPosition {
+                    let changed: Bool
+                    if let prev = lastSent {
+                        changed = abs(prev.x - pos.xNorm) > 0.001 || abs(prev.y - pos.yNorm) > 0.001
+                    } else {
+                        changed = true
+                    }
+                    if changed {
+                        lastSent = (pos.xNorm, pos.yNorm)
+                        Self.send(
+                            StreamCodec.encodeCursorPosition(xNorm: pos.xNorm, yNorm: pos.yNorm),
+                            on: connection
+                        )
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(50))
             }
         }
     }

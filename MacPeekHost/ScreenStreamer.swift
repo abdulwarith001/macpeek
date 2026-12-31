@@ -17,6 +17,7 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
     private var stream: SCStream?
     private var displaySize: CGSize = .zero
     private var activeProfile: StreamQualityProfile = .high
+    private var showsCursor = true
     private var encoder: H264Encoder?
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastPTS: CMTime = .invalid
@@ -68,13 +69,13 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
         return old
     }
 
-    private static func makeStreamConfiguration(width: Int, height: Int, fps: Int) -> SCStreamConfiguration {
+    private static func makeStreamConfiguration(width: Int, height: Int, fps: Int, showsCursor: Bool) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, fps)))
         config.queueDepth = 3
-        config.showsCursor = true
+        config.showsCursor = showsCursor
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.capturesAudio = true
         config.excludesCurrentProcessAudio = true
@@ -122,7 +123,7 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
         _ = replaceEncoder(newEncoder)
 
         let filter = SCContentFilter(display: display, excludingWindows: [])
-        let config = Self.makeStreamConfiguration(width: dims.width, height: dims.height, fps: profile.fps)
+        let config = Self.makeStreamConfiguration(width: dims.width, height: dims.height, fps: profile.fps, showsCursor: showsCursor)
 
         let scStream = SCStream(filter: filter, configuration: config, delegate: self)
         try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
@@ -153,7 +154,7 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
             onFrame: onFrame
         )
 
-        let config = Self.makeStreamConfiguration(width: dims.width, height: dims.height, fps: profile.fps)
+        let config = Self.makeStreamConfiguration(width: dims.width, height: dims.height, fps: profile.fps, showsCursor: showsCursor)
         try await activeStream.updateConfiguration(config)
 
         self.activeProfile = profile
@@ -170,6 +171,14 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
             self?.lastDuration = .invalid
         }
         return dims
+    }
+
+    func setShowsCursor(_ shows: Bool) async {
+        guard showsCursor != shows else { return }
+        showsCursor = shows
+        guard let activeStream = stream, outputWidth > 0, outputHeight > 0 else { return }
+        let config = Self.makeStreamConfiguration(width: outputWidth, height: outputHeight, fps: outputFPS, showsCursor: shows)
+        try? await activeStream.updateConfiguration(config)
     }
 
     func requestKeyframe() {

@@ -19,6 +19,7 @@ final class StreamClient {
     @ObservationIgnored var onVideoConfig: ((Data, Data) -> Void)?
     @ObservationIgnored var onVideoFrame: ((Bool, UInt64, Data) -> Void)?
     @ObservationIgnored var onAudioFrame: ((UInt32, UInt8, Data) -> Void)?
+    @ObservationIgnored var onRemoteCursorPosition: ((Float, Float) -> Void)?
     @ObservationIgnored var onLockStateChange: ((Bool) -> Void)?
     @ObservationIgnored var onUnlockResult: ((Bool, String) -> Void)?
     @ObservationIgnored var onTerminalOutput: ((Data) -> Void)?
@@ -181,6 +182,13 @@ final class StreamClient {
                         if let audio = StreamCodec.decodeAudioFrame(payload) {
                             await MainActor.run { [weak self] in
                                 self?.onAudioFrame?(audio.sampleRate, audio.channels, audio.pcmData)
+                            }
+                        }
+
+                    case .cursorPosition:
+                        if let pos = StreamCodec.decodeCursorPosition(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.onRemoteCursorPosition?(pos.xNorm, pos.yNorm)
                             }
                         }
 
@@ -626,6 +634,11 @@ final class StreamClient {
     func sendStreamQuality(_ mode: StreamQualityMode) {
         guard let connection else { return }
         Self.send(StreamCodec.encodeSetStreamQuality(mode), on: connection)
+    }
+
+    func sendHostCursorHidden(_ hidden: Bool) {
+        guard let connection else { return }
+        Self.send(StreamCodec.encodeSetHostCursorHidden(hidden), on: connection)
     }
 
     /// Sends `setAudioEnabled(false)` and waits for it to flush (up to 350ms) before cancelling

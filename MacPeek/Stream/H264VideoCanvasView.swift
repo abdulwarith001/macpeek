@@ -9,6 +9,7 @@ import UIKit
 final class RemoteCursorController {
     private(set) var point: CGPoint = .zero
     private(set) var desktopSize: CGSize = .zero
+    var onPointChanged: ((CGPoint) -> Void)?
 
     func setDesktopSize(_ size: CGSize) {
         let wasZero = desktopSize == .zero
@@ -18,14 +19,25 @@ final class RemoteCursorController {
         } else {
             point = clamp(point)
         }
+        onPointChanged?(point)
     }
 
     func moveTo(_ nextPoint: CGPoint) {
         point = clamp(nextPoint)
+        onPointChanged?(point)
+    }
+
+    func moveToNormalized(xNorm: Float, yNorm: Float) {
+        guard desktopSize.width > 0, desktopSize.height > 0 else { return }
+        let x = CGFloat(max(0, min(1, xNorm))) * desktopSize.width
+        let y = CGFloat(max(0, min(1, yNorm))) * desktopSize.height
+        point = clamp(CGPoint(x: x, y: y))
+        onPointChanged?(point)
     }
 
     func moveBy(dx: CGFloat, dy: CGFloat) -> CGPoint {
         point = clamp(CGPoint(x: point.x + dx, y: point.y + dy))
+        onPointChanged?(point)
         return point
     }
 
@@ -235,6 +247,11 @@ struct H264VideoCanvasView: UIViewRepresentable {
     let displayController: H264DisplayController
     let onDisplayScroll: (CGFloat, CGFloat) -> Void
     var isTouchMode: Bool = false
+    var cursorController: RemoteCursorController? = nil
+    var cursorSize: CursorSizeOption = .normal
+    var cursorColor: CursorColorOption = .classic
+    var cursorHighContrastOutline: Bool = true
+    var showCursorOverlay: Bool = false
     var onCursorMoveDelta: ((CGFloat, CGFloat) -> Void)? = nil
     var onCursorClick: ((StreamMouseButton, Int) -> Void)? = nil
     var cursorPointProvider: (() -> CGPoint)? = nil
@@ -244,8 +261,9 @@ struct H264VideoCanvasView: UIViewRepresentable {
         Coordinator(parent: self)
     }
 
-    func makeUIView(context: Context) -> UIScrollView {
-        let scrollView = AutoFitScrollView()
+    func makeUIView(context: Context) -> H264CanvasContainerView {
+        let container = H264CanvasContainerView()
+        let scrollView = container.scrollView
         scrollView.backgroundColor = .black
         scrollView.delegate = context.coordinator
         scrollView.showsVerticalScrollIndicator = false
@@ -265,26 +283,33 @@ struct H264VideoCanvasView: UIViewRepresentable {
         scrollView.addSubview(surface)
 
         displayController.attach(surface)
+        context.coordinator.containerView = container
         context.coordinator.scrollView = scrollView
         context.coordinator.surfaceView = surface
         context.coordinator.installGestures(on: scrollView)
+        context.coordinator.attachCursorController(cursorController)
         context.coordinator.update(desktopSize: desktopSize, forceFit: true)
-        return scrollView
+        context.coordinator.refreshCursorOverlay()
+        return container
     }
 
-    func updateUIView(_ uiView: UIScrollView, context: Context) {
+    func updateUIView(_ uiView: H264CanvasContainerView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.syncGestureMode(for: uiView)
+        context.coordinator.syncGestureMode(for: uiView.scrollView)
+        context.coordinator.attachCursorController(cursorController)
         let needsFit = context.coordinator.lastResetToken != resetZoomToken
         context.coordinator.lastResetToken = resetZoomToken
         context.coordinator.update(desktopSize: desktopSize, forceFit: needsFit)
+        context.coordinator.refreshCursorOverlay()
     }
 
     @MainActor
     final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         var parent: H264VideoCanvasView
+        weak var containerView: H264CanvasContainerView?
         weak var scrollView: UIScrollView?
         weak var surfaceView: H264SurfaceView?
+        weak var attachedCursorController: RemoteCursorController?
         var lastResetToken = 0
 
         private var lastDesktopSize: CGSize = .zero
@@ -570,6 +595,51 @@ struct H264VideoCanvasView: UIViewRepresentable {
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             centerContent(in: scrollView)
+            refreshCursorPositionOnly()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            refreshCursorPositionOnly()
+        }
+
+        func attachCursorController(_ controller: RemoteCursorController?) {
+            guard attachedCursorController !== controller else { return }
+            attachedCursorController?.onPointChanged = nil
+            attachedCursorController = controller
+            controller?.onPointChanged = { [weak self] _ in
+                self?.refreshCursorPositionOnly()
+            }
+        }
+
+        func refreshCursorOverlay() {
+            guard let containerView else { return }
+            let shouldShow = parent.showCursorOverlay && parent.cursorSize.usesOverlay && parent.desktopSize.width > 0
+            containerView.configureCursor(
+                visible: shouldShow,
+                size: parent.cursorSize,
+                color: parent.cursorColor,
+                highContrastOutline: parent.cursorHighContrastOutline
+            )
+            refreshCursorPositionOnly()
+        }
+
+        private func refreshCursorPositionOnly() {
+            guard let containerView,
+                  let scrollView,
+                  let surfaceView,
+                  parent.showCursorOverlay,
+                  parent.cursorSize.usesOverlay,
+                  parent.desktopSize.width > 0 else {
+                containerView?.setCursorHidden(true)
+                return
+            }
+            let pt = parent.cursorPointProvider?() ?? attachedCursorController?.point ?? .zero
+            let screenPt = containerView.convert(pt, from: surfaceView)
+            let visible = scrollView.frame.insetBy(dx: -40, dy: -40).contains(screenPt)
+            containerView.setCursorHidden(!visible)
+            if visible {
+                containerView.setCursorPosition(screenPt)
+            }
         }
 
         @objc private func handleDoubleTapZoom(_ gesture: UITapGestureRecognizer) {
@@ -686,6 +756,103 @@ final class AutoFitScrollView: UIScrollView {
         if abs(current.width - previousBoundsSize.width) > 0.5 || abs(current.height - previousBoundsSize.height) > 0.5 {
             previousBoundsSize = current
             onBoundsChanged?(current)
+        }
+    }
+}
+
+final class H264CanvasContainerView: UIView {
+    let scrollView = AutoFitScrollView()
+    private let cursorLayer = CAShapeLayer()
+    private var lastCursorStyleKey: String = ""
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        clipsToBounds = true
+        scrollView.frame = bounds
+        scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(scrollView)
+
+        cursorLayer.isHidden = true
+        cursorLayer.anchorPoint = .zero
+        cursorLayer.lineJoin = .round
+        cursorLayer.lineCap = .round
+        cursorLayer.shadowColor = UIColor.black.cgColor
+        cursorLayer.shadowOffset = CGSize(width: 0, height: 1.5)
+        cursorLayer.shadowRadius = 2.5
+        cursorLayer.shadowOpacity = 0.55
+        layer.addSublayer(cursorLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrollView.frame = bounds
+    }
+
+    func configureCursor(
+        visible: Bool,
+        size: CursorSizeOption,
+        color: CursorColorOption,
+        highContrastOutline: Bool
+    ) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        guard visible else {
+            cursorLayer.isHidden = true
+            return
+        }
+        let styleKey = "\(size.rawValue)-\(color.rawValue)-\(highContrastOutline)"
+        if styleKey != lastCursorStyleKey {
+            lastCursorStyleKey = styleKey
+            let s = CGFloat(size.scale)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 0, y: 0))
+            path.addLine(to: CGPoint(x: 0, y: 19.5 * s))
+            path.addLine(to: CGPoint(x: 4.8 * s, y: 15.0 * s))
+            path.addLine(to: CGPoint(x: 8.1 * s, y: 22.4 * s))
+            path.addLine(to: CGPoint(x: 11.2 * s, y: 21.0 * s))
+            path.addLine(to: CGPoint(x: 7.9 * s, y: 13.7 * s))
+            path.addLine(to: CGPoint(x: 14.0 * s, y: 13.7 * s))
+            path.close()
+            cursorLayer.path = path.cgPath
+
+            let palette = Self.colors(for: color)
+            cursorLayer.fillColor = palette.fill.cgColor
+            cursorLayer.strokeColor = palette.stroke.cgColor
+            cursorLayer.lineWidth = highContrastOutline ? max(2.2, 1.8 * s) : max(1.2, 0.9 * s)
+        }
+        cursorLayer.isHidden = false
+    }
+
+    func setCursorHidden(_ hidden: Bool) {
+        guard cursorLayer.isHidden != hidden else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursorLayer.isHidden = hidden
+        CATransaction.commit()
+    }
+
+    func setCursorPosition(_ point: CGPoint) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursorLayer.position = point
+        CATransaction.commit()
+    }
+
+    static func colors(for option: CursorColorOption) -> (fill: UIColor, stroke: UIColor) {
+        switch option {
+        case .classic: return (.black, .white)
+        case .white: return (.white, .black)
+        case .yellow: return (UIColor(red: 1.0, green: 0.90, blue: 0.0, alpha: 1.0), .black)
+        case .cyan: return (UIColor(red: 0.0, green: 0.90, blue: 1.0, alpha: 1.0), .black)
+        case .violet: return (UIColor(red: 0.49, green: 0.36, blue: 1.0, alpha: 1.0), .white)
         }
     }
 }

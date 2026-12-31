@@ -61,6 +61,10 @@ struct RemoteSessionView: View {
     @State private var isCurrentlyLandscape = false
     @AppStorage("com.macpeek.display.orientationMode") private var orientationModeRaw = SessionOrientationMode.auto.rawValue
     @AppStorage("com.macpeek.display.streamQuality") private var streamQualityRaw = Int(StreamQualityMode.auto.rawValue)
+    @AppStorage("com.macpeek.display.cursorSize") private var cursorSizeRaw = CursorSizeOption.normal.rawValue
+    @AppStorage("com.macpeek.display.cursorColor") private var cursorColorRaw = CursorColorOption.classic.rawValue
+    @AppStorage("com.macpeek.display.cursorHighContrast") private var cursorHighContrastOutline = true
+    @AppStorage("com.macpeek.display.cursorSpeed") private var cursorSpeed = 1.0
     @AppStorage("com.macpeek.display.touchMode") private var touchMode = false
     @State private var autoHidToolbarForTouchLandscape = false
     @State private var trackpadOnRight = true
@@ -97,6 +101,14 @@ struct RemoteSessionView: View {
 
     private var streamQuality: StreamQualityMode {
         UInt8(exactly: streamQualityRaw).flatMap(StreamQualityMode.init(rawValue:)) ?? .auto
+    }
+
+    private var cursorSize: CursorSizeOption {
+        CursorSizeOption(rawValue: cursorSizeRaw) ?? .normal
+    }
+
+    private var cursorColor: CursorColorOption {
+        CursorColorOption(rawValue: cursorColorRaw) ?? .classic
     }
 
     private var isConnected: Bool {
@@ -322,6 +334,9 @@ struct RemoteSessionView: View {
                     if streamQuality != .auto {
                         streamClient.sendStreamQuality(streamQuality)
                     }
+                    if cursorSize.usesOverlay {
+                        streamClient.sendHostCursorHidden(true)
+                    }
                     applyOrientationMode(forceResetZoom: false)
                     syncToolbarForTouchLandscape(isWide: isCurrentlyLandscape, isTouch: touchMode)
                 }
@@ -339,6 +354,10 @@ struct RemoteSessionView: View {
                 streamClient: streamClient,
                 orientationMode: orientationMode,
                 streamQuality: streamQuality,
+                cursorSize: $cursorSizeRaw,
+                cursorColor: $cursorColorRaw,
+                cursorHighContrastOutline: $cursorHighContrastOutline,
+                cursorSpeed: $cursorSpeed,
                 isCurrentlyLandscape: isCurrentlyLandscape,
                 touchMode: $touchMode,
                 trackpadOnRight: $trackpadOnRight,
@@ -354,6 +373,9 @@ struct RemoteSessionView: View {
                 onSetStreamQuality: { mode in
                     streamQualityRaw = Int(mode.rawValue)
                     streamClient.sendStreamQuality(mode)
+                },
+                onCursorSizeChanged: { option in
+                    streamClient.sendHostCursorHidden(option.usesOverlay)
                 },
                 onFitScreen: {
                     resetZoomToken += 1
@@ -435,8 +457,14 @@ struct RemoteSessionView: View {
                     streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
                 },
                 isTouchMode: touchMode,
+                cursorController: cursorController,
+                cursorSize: cursorSize,
+                cursorColor: cursorColor,
+                cursorHighContrastOutline: cursorHighContrastOutline,
+                showCursorOverlay: isConnected && hasRenderedFirstFrame,
                 onCursorMoveDelta: { dx, dy in
-                    let next = cursorController.moveBy(dx: dx, dy: dy)
+                    let speed = CGFloat(min(max(cursorSpeed, 0.5), 2.0))
+                    let next = cursorController.moveBy(dx: dx * speed, dy: dy * speed)
                     streamClient.sendPointerMove(x: Int(next.x), y: Int(next.y))
                 },
                 onCursorClick: { button, count in
@@ -547,7 +575,8 @@ struct RemoteSessionView: View {
             desktopSize: streamClient.desktopSize,
             isKeyboardActive: keyboardActive,
             onMoveDelta: { dx, dy in
-                let next = cursorController.moveBy(dx: dx, dy: dy)
+                let speed = CGFloat(min(max(cursorSpeed, 0.5), 2.0))
+                let next = cursorController.moveBy(dx: dx * speed, dy: dy * speed)
                 streamClient.sendPointerMove(x: Int(next.x), y: Int(next.y))
             },
             onClick: { button in
@@ -766,6 +795,9 @@ struct RemoteSessionView: View {
         }
         streamClient.onAudioFrame = { [audioPlayer] sampleRate, channels, pcmData in
             audioPlayer.enqueue(sampleRate: sampleRate, channels: channels, pcmData: pcmData)
+        }
+        streamClient.onRemoteCursorPosition = { [cursorController] xNorm, yNorm in
+            cursorController.moveToNormalized(xNorm: xNorm, yNorm: yNorm)
         }
         if let endpoint = target.endpoint {
             streamClient.connect(endpoint: endpoint, authMode: target.authMode)
@@ -1467,6 +1499,10 @@ private struct SessionSettingsSheet: View {
     let streamClient: StreamClient
     let orientationMode: SessionOrientationMode
     let streamQuality: StreamQualityMode
+    @Binding var cursorSize: Int
+    @Binding var cursorColor: Int
+    @Binding var cursorHighContrastOutline: Bool
+    @Binding var cursorSpeed: Double
     let isCurrentlyLandscape: Bool
     @Binding var touchMode: Bool
     @Binding var trackpadOnRight: Bool
@@ -1478,6 +1514,7 @@ private struct SessionSettingsSheet: View {
     let hasTVOption: Bool
     let onSetOrientationMode: (SessionOrientationMode) -> Void
     let onSetStreamQuality: (StreamQualityMode) -> Void
+    let onCursorSizeChanged: (CursorSizeOption) -> Void
     let onFitScreen: () -> Void
     let onHideTopBar: () -> Void
     let onSetMacAudio: (Bool) -> Void
@@ -1587,6 +1624,23 @@ private struct SessionSettingsSheet: View {
                             Label("Stream Quality", systemImage: "speedometer")
                             Spacer()
                             Text(streamQuality.label)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
+                        CursorSettingsView(
+                            sizeRaw: $cursorSize,
+                            colorRaw: $cursorColor,
+                            highContrastOutline: $cursorHighContrastOutline,
+                            cursorSpeed: $cursorSpeed,
+                            onSizeChanged: onCursorSizeChanged
+                        )
+                    } label: {
+                        HStack {
+                            Label("Cursor", systemImage: "cursorarrow")
+                            Spacer()
+                            Text((CursorSizeOption(rawValue: cursorSize) ?? .normal).label)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1995,6 +2049,244 @@ private struct TouchModeFloatingPill: View {
         )
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct CursorSettingsView: View {
+    @Binding var sizeRaw: Int
+    @Binding var colorRaw: Int
+    @Binding var highContrastOutline: Bool
+    @Binding var cursorSpeed: Double
+    let onSizeChanged: (CursorSizeOption) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draftSizeRaw: Int
+    @State private var draftColorRaw: Int
+    @State private var draftHighContrast: Bool
+    @State private var draftSpeed: Double
+
+    init(
+        sizeRaw: Binding<Int>,
+        colorRaw: Binding<Int>,
+        highContrastOutline: Binding<Bool>,
+        cursorSpeed: Binding<Double>,
+        onSizeChanged: @escaping (CursorSizeOption) -> Void
+    ) {
+        _sizeRaw = sizeRaw
+        _colorRaw = colorRaw
+        _highContrastOutline = highContrastOutline
+        _cursorSpeed = cursorSpeed
+        self.onSizeChanged = onSizeChanged
+        _draftSizeRaw = State(initialValue: sizeRaw.wrappedValue)
+        _draftColorRaw = State(initialValue: colorRaw.wrappedValue)
+        _draftHighContrast = State(initialValue: highContrastOutline.wrappedValue)
+        _draftSpeed = State(initialValue: cursorSpeed.wrappedValue)
+    }
+
+    private var selectedSize: CursorSizeOption {
+        CursorSizeOption(rawValue: draftSizeRaw) ?? .normal
+    }
+
+    private var selectedColor: CursorColorOption {
+        CursorColorOption(rawValue: draftColorRaw) ?? .classic
+    }
+
+    private var hasChanges: Bool {
+        draftSizeRaw != sizeRaw
+            || draftColorRaw != colorRaw
+            || draftHighContrast != highContrastOutline
+            || abs(draftSpeed - cursorSpeed) > 0.001
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 0) {
+                    ZStack {
+                        Color(white: 0.12)
+                        CursorPreviewArrow(
+                            size: selectedSize,
+                            color: selectedColor,
+                            highContrastOutline: draftHighContrast
+                        )
+                    }
+                    ZStack {
+                        Color(white: 0.94)
+                        CursorPreviewArrow(
+                            size: selectedSize,
+                            color: selectedColor,
+                            highContrastOutline: draftHighContrast
+                        )
+                    }
+                }
+                .frame(height: 88)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+            } header: {
+                Text("Preview")
+            }
+
+            Section {
+                ForEach(CursorSizeOption.allCases) { option in
+                    Button {
+                        draftSizeRaw = option.rawValue
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.label)
+                                    .foregroundStyle(.primary)
+                                Text(option.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selectedSize == option {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("Size")
+            } footer: {
+                Text("Large and Extra Large draw a crisp pointer on your iPhone without changing your real Mac cursor settings.")
+            }
+
+            Section {
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Pointer Speed")
+                        Spacer()
+                        Text(String(format: "%.1f×", draftSpeed))
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        Image(systemName: "tortoise")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $draftSpeed, in: 0.5...2.0, step: 0.1)
+                            .accessibilityLabel("Cursor speed")
+                        Image(systemName: "hare")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                if abs(draftSpeed - 1.0) > 0.05 {
+                    Button("Reset to 1.0×") {
+                        draftSpeed = 1.0
+                    }
+                }
+            } header: {
+                Text("Speed")
+            } footer: {
+                Text("Applies to both Trackpad Mode and Full-Screen Touch Mode without changing your Mac's tracking speed.")
+            }
+
+            Section {
+                ForEach(CursorColorOption.allCases) { option in
+                    let palette = H264CanvasContainerView.colors(for: option)
+                    Button {
+                        draftColorRaw = option.rawValue
+                    } label: {
+                        HStack(spacing: 12) {
+                            Circle()
+                                .fill(Color(palette.fill))
+                                .frame(width: 22, height: 22)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color(palette.stroke), lineWidth: 2.2)
+                                )
+                            Text(option.label)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if selectedColor == option {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Toggle("Extra High-Contrast Outline", isOn: $draftHighContrast)
+            } header: {
+                Text("Color & Contrast")
+            } footer: {
+                Text(selectedSize == .normal
+                     ? "Color and contrast apply when Size is set to Large or Extra Large."
+                     : "Keeps the pointer easy to spot against both dark and bright apps.")
+            }
+        }
+        .navigationTitle("Cursor")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    let sizeDidChange = (sizeRaw != draftSizeRaw)
+                    sizeRaw = draftSizeRaw
+                    colorRaw = draftColorRaw
+                    highContrastOutline = draftHighContrast
+                    cursorSpeed = draftSpeed
+                    if sizeDidChange {
+                        onSizeChanged(selectedSize)
+                    }
+                    dismiss()
+                }
+                .disabled(!hasChanges)
+            }
+        }
+    }
+}
+
+private struct CursorPreviewArrow: View {
+    let size: CursorSizeOption
+    let color: CursorColorOption
+    let highContrastOutline: Bool
+
+    var body: some View {
+        let palette = H264CanvasContainerView.colors(for: color)
+        let s = CGFloat(size.scale)
+        let arrowShape = MacCursorArrowShape()
+        arrowShape
+            .fill(Color(palette.fill))
+            .overlay(
+                arrowShape.stroke(
+                    Color(palette.stroke),
+                    style: StrokeStyle(
+                        lineWidth: highContrastOutline ? max(2.2, 1.8 * s) : max(1.2, 0.9 * s),
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
+                )
+            )
+            .frame(width: 14.0 * s, height: 22.4 * s)
+            .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1.5)
+    }
+}
+
+private struct MacCursorArrowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 14.0
+        let sy = rect.height / 22.4
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: 0))
+        p.addLine(to: CGPoint(x: 0, y: 19.5 * sy))
+        p.addLine(to: CGPoint(x: 4.8 * sx, y: 15.0 * sy))
+        p.addLine(to: CGPoint(x: 8.1 * sx, y: 22.4 * sy))
+        p.addLine(to: CGPoint(x: 11.2 * sx, y: 21.0 * sy))
+        p.addLine(to: CGPoint(x: 7.9 * sx, y: 13.7 * sy))
+        p.addLine(to: CGPoint(x: 14.0 * sx, y: 13.7 * sy))
+        p.closeSubpath()
+        return p
     }
 }
 

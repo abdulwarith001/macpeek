@@ -74,6 +74,15 @@ enum InputInjector {
         CGDisplayBounds(CGMainDisplayID())
     }
 
+    static var currentNormalizedCursorPosition: (xNorm: Float, yNorm: Float)? {
+        guard let loc = CGEvent(source: nil)?.location else { return nil }
+        let bounds = displayPointBounds
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let x = Float(max(0, min(1, (loc.x - bounds.origin.x) / bounds.width)))
+        let y = Float(max(0, min(1, (loc.y - bounds.origin.y) / bounds.height)))
+        return (x, y)
+    }
+
     private static func point(fromNormalized xNorm: Float, yNorm: Float) -> CGPoint {
         let bounds = displayPointBounds
         let x = bounds.origin.x + CGFloat(max(0, min(1, xNorm))) * bounds.width

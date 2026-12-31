@@ -49,6 +49,7 @@ enum StreamMessageType: UInt8, Sendable {
     case launchApp = 35
     case appIconRequest = 36
     case setStreamQuality = 37
+    case setHostCursorHidden = 38
 
     // Host -> Client
     case authResult = 100
@@ -75,6 +76,63 @@ enum StreamMessageType: UInt8, Sendable {
     case terminalOutput = 121
     case terminalClosed = 122
     case appIconResult = 123
+    case cursorPosition = 124
+}
+
+enum CursorSizeOption: Int, CaseIterable, Identifiable, Sendable {
+    case normal = 0
+    case large = 1
+    case extraLarge = 2
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .normal: return "Normal"
+        case .large: return "Large"
+        case .extraLarge: return "Extra Large"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .normal: return "Real Mac cursor"
+        case .large: return "1.5× crisp pointer on iPhone"
+        case .extraLarge: return "2.2× easy-to-spot pointer"
+        }
+    }
+
+    var scale: Double {
+        switch self {
+        case .normal: return 1.0
+        case .large: return 1.5
+        case .extraLarge: return 2.2
+        }
+    }
+
+    var usesOverlay: Bool {
+        self != .normal
+    }
+}
+
+enum CursorColorOption: Int, CaseIterable, Identifiable, Sendable {
+    case classic = 0
+    case white = 1
+    case yellow = 2
+    case cyan = 3
+    case violet = 4
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .classic: return "Classic Black"
+        case .white: return "High-Contrast White"
+        case .yellow: return "Neon Yellow"
+        case .cyan: return "Bright Cyan"
+        case .violet: return "Electric Violet"
+        }
+    }
 }
 
 enum StreamMouseButton: UInt8, Sendable {
@@ -1127,6 +1185,27 @@ enum StreamCodec {
     static func decodeSetStreamQuality(_ payload: Data) -> StreamQualityMode? {
         guard payload.count == 1 else { return nil }
         return StreamQualityMode(rawValue: payload[payload.startIndex])
+    }
+
+    static func encodeSetHostCursorHidden(_ hidden: Bool) -> Data {
+        encodePacket(type: .setHostCursorHidden, payload: Data([hidden ? 1 : 0]))
+    }
+
+    static func decodeSetHostCursorHidden(_ payload: Data) -> Bool? {
+        guard payload.count == 1 else { return nil }
+        return payload[payload.startIndex] != 0
+    }
+
+    static func encodeCursorPosition(xNorm: Float, yNorm: Float) -> Data {
+        var data = Data(capacity: 8)
+        appendFloat32BE(xNorm, to: &data)
+        appendFloat32BE(yNorm, to: &data)
+        return encodePacket(type: .cursorPosition, payload: data)
+    }
+
+    static func decodeCursorPosition(_ payload: Data) -> (xNorm: Float, yNorm: Float)? {
+        guard payload.count == 8 else { return nil }
+        return (readFloat32BE(payload, at: 0), readFloat32BE(payload, at: 4))
     }
 
     static func encodeKeepAwakeState(active: Bool, expiresAtUnix: UInt64) -> Data {

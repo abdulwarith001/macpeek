@@ -395,6 +395,24 @@ private enum HelpCatalog {
             keywords: ["quality", "lag", "slow", "delay", "fps", "bitrate", "resolution", "data saver", "balanced", "high", "auto", "tailscale", "bandwidth"]
         ),
         HelpTopic(
+            id: "cursor-settings",
+            category: .screen,
+            title: "Cursor Size, Speed & Color",
+            summary: "Make the pointer bigger, faster, or easier to spot on your iPhone without touching your Mac's settings.",
+            location: "Session Settings → Display → Cursor",
+            steps: [
+                "Open Session Settings (gear icon) → Display → Cursor.",
+                "Pick a Size: Normal (real Mac cursor), Large (1.5×), or Extra Large (2.2×).",
+                "Adjust the Speed slider (0.5× to 2.0×) — works in both Trackpad Mode and Full-Screen Touch Mode.",
+                "Choose a Color (Classic Black, High-Contrast White, Neon Yellow, Bright Cyan, or Electric Violet) and Extra High-Contrast Outline, checking the live dark/light Preview at the top.",
+                "Tap Save in the top-right corner to apply your changes, or tap Back to discard tweaks."
+            ],
+            tip: "When using Large or Extra Large, MacPeek hides the real captured Mac cursor so you never see two pointers, and restores it automatically on Normal or disconnect.",
+            systemImage: "cursorarrow",
+            tint: .yellow,
+            keywords: ["cursor", "pointer", "arrow", "mouse", "size", "large", "big", "speed", "sensitivity", "slow", "fast", "color", "contrast", "yellow", "cyan", "violet", "outline"]
+        ),
+        HelpTopic(
             id: "screenshot-gesture",
             category: .screen,
             title: "Take a Mac Screenshot",

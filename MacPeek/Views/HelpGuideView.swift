@@ -369,14 +369,14 @@ private enum HelpCatalog {
             steps: [
                 "Turn on Full-Screen Touch Mode to expand your Mac display across the whole screen.",
                 "Slide one finger anywhere on the display to steer the Mac cursor smoothly.",
-                "Tap with one finger to left-click, double-tap to double-click, and tap with two fingers to right-click.",
+                "Tap with one finger to left-click immediately, double-tap within a moment to double-click, press and hold (~0.35 s) then drag to select text or move windows, and tap with two fingers to right-click.",
                 "Drag with two fingers to scroll, or pinch with two fingers to zoom in and out.",
                 "Use the floating pill on the right edge: drag the animated scroll wheel up or down, tap the keyboard icon to type, or tap the trackpad icon to switch back."
             ],
             tip: "When you turn your phone sideways in Touch Mode, the top bar hides automatically so you get an even bigger view. Tap the small down arrow at the top right to bring it back anytime.",
             systemImage: "hand.point.up.left",
             tint: .purple,
-            keywords: ["touch", "full screen", "fullscreen", "landscape", "scroll wheel", "wheel", "pill", "floating", "gesture", "hide trackpad"]
+            keywords: ["touch", "full screen", "fullscreen", "landscape", "scroll wheel", "wheel", "pill", "floating", "gesture", "hide trackpad", "select text", "highlight", "drag"]
         ),
         HelpTopic(
             id: "stream-quality",

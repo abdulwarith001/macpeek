@@ -261,6 +261,7 @@ struct H264VideoCanvasView: UIViewRepresentable {
     var showCursorOverlay: Bool = false
     var onCursorMoveDelta: ((CGFloat, CGFloat) -> Void)? = nil
     var onCursorClick: ((StreamMouseButton, Int) -> Void)? = nil
+    var onCursorButtonChange: ((StreamMouseButton, Bool) -> Void)? = nil
     var cursorPointProvider: (() -> CGPoint)? = nil
     var onThreeFingerSwipeDown: (() -> Void)? = nil
 
@@ -324,7 +325,9 @@ struct H264VideoCanvasView: UIViewRepresentable {
         private var displayScrollPan: UIPanGestureRecognizer?
         private var touchCursorPan: UIPanGestureRecognizer?
         private var touchSingleTap: UITapGestureRecognizer?
-        private var touchDoubleTap: UITapGestureRecognizer?
+        private var lastTouchTapAt: CFAbsoluteTime = 0
+        private var touchDragLongPress: UILongPressGestureRecognizer?
+        private var isTouchDragging = false
         private var touchTwoFingerTap: UITapGestureRecognizer?
         private var touchTwoFingerScroll: UIPanGestureRecognizer?
         private var classicDoubleTapZoom: UITapGestureRecognizer?
@@ -368,11 +371,11 @@ struct H264VideoCanvasView: UIViewRepresentable {
             singleTap.numberOfTouchesRequired = 1
             singleTap.delegate = self
 
-            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleTouchDoubleTap(_:)))
-            doubleTap.numberOfTapsRequired = 2
-            doubleTap.numberOfTouchesRequired = 1
-            doubleTap.delegate = self
-            singleTap.require(toFail: doubleTap)
+            let dragLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleTouchDragLongPress(_:)))
+            dragLongPress.minimumPressDuration = 0.35
+            dragLongPress.numberOfTouchesRequired = 1
+            dragLongPress.allowableMovement = 12
+            dragLongPress.delegate = self
 
             let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTouchTwoFingerTap(_:)))
             twoFingerTap.numberOfTapsRequired = 1
@@ -380,10 +383,10 @@ struct H264VideoCanvasView: UIViewRepresentable {
             twoFingerTap.delegate = self
 
             scrollView.addGestureRecognizer(singleTap)
-            scrollView.addGestureRecognizer(doubleTap)
+            scrollView.addGestureRecognizer(dragLongPress)
             scrollView.addGestureRecognizer(twoFingerTap)
             self.touchSingleTap = singleTap
-            self.touchDoubleTap = doubleTap
+            self.touchDragLongPress = dragLongPress
             self.touchTwoFingerTap = twoFingerTap
 
             // Strictly 3-finger swipe down on the live Mac display only (never trackpad or controls).
@@ -402,8 +405,12 @@ struct H264VideoCanvasView: UIViewRepresentable {
 
             touchCursorPan?.isEnabled = touch
             touchSingleTap?.isEnabled = touch
-            touchDoubleTap?.isEnabled = touch
+            touchDragLongPress?.isEnabled = touch
             touchTwoFingerTap?.isEnabled = touch
+            if !touch && isTouchDragging {
+                isTouchDragging = false
+                parent.onCursorButtonChange?(.left, false)
+            }
             touchTwoFingerScroll?.isEnabled = touch
         }
 
@@ -418,6 +425,12 @@ struct H264VideoCanvasView: UIViewRepresentable {
             if parent.isTouchMode,
                (gestureRecognizer === touchTwoFingerScroll && otherGestureRecognizer is UIPinchGestureRecognizer)
                 || (otherGestureRecognizer === touchTwoFingerScroll && gestureRecognizer is UIPinchGestureRecognizer) {
+                return true
+            }
+            // Allow 1-finger press-and-hold drag simultaneously with cursor panning in Touch Mode.
+            if parent.isTouchMode,
+               (gestureRecognizer === touchDragLongPress && otherGestureRecognizer === touchCursorPan)
+                || (otherGestureRecognizer === touchCursorPan && gestureRecognizer === touchDragLongPress) {
                 return true
             }
             return false
@@ -440,14 +453,29 @@ struct H264VideoCanvasView: UIViewRepresentable {
 
         @objc private func handleTouchSingleTap(_ gesture: UITapGestureRecognizer) {
             guard parent.isTouchMode, gesture.state == .ended else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            parent.onCursorClick?(.left, 1)
+            let now = CFAbsoluteTimeGetCurrent()
+            let clickCount = (now - lastTouchTapAt <= 0.35) ? 2 : 1
+            lastTouchTapAt = (clickCount == 2) ? 0 : now
+            UIImpactFeedbackGenerator(style: clickCount == 2 ? .medium : .light).impactOccurred()
+            parent.onCursorClick?(.left, clickCount)
         }
 
-        @objc private func handleTouchDoubleTap(_ gesture: UITapGestureRecognizer) {
-            guard parent.isTouchMode, gesture.state == .ended else { return }
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            parent.onCursorClick?(.left, 2)
+        @objc private func handleTouchDragLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard parent.isTouchMode else { return }
+            switch gesture.state {
+            case .began:
+                isTouchDragging = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                parent.onCursorButtonChange?(.left, true)
+            case .ended, .cancelled, .failed:
+                if isTouchDragging {
+                    isTouchDragging = false
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5)
+                    parent.onCursorButtonChange?(.left, false)
+                }
+            default:
+                break
+            }
         }
 
         @objc private func handleTouchTwoFingerTap(_ gesture: UITapGestureRecognizer) {

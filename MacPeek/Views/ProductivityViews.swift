@@ -2172,6 +2172,7 @@ struct MacQuickControlsOverlay: View {
         case .sleepDisplay:
             streamClient.sendMacSystemAction(.sleepDisplay)
             onDismiss()
+            onAction(.sleepDisplay)
         case .lockScreen:
             confirmLock = true
         case .keepAwake:

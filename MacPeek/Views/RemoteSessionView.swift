@@ -513,6 +513,10 @@ struct RemoteSessionView: View {
                     let pt = cursorController.point
                     streamClient.sendClick(x: Int(pt.x), y: Int(pt.y), button: button, count: count)
                 },
+                onCursorButtonChange: { button, down in
+                    let pt = cursorController.point
+                    streamClient.sendPointerButton(x: Int(pt.x), y: Int(pt.y), button: button, down: down)
+                },
                 cursorPointProvider: {
                     cursorController.point
                 },
@@ -896,6 +900,10 @@ struct RemoteSessionView: View {
             withAnimation(.easeInOut(duration: 0.2)) {
                 showToolbar = false
             }
+        case .sleepDisplay:
+            resumeAudioOnActive = false
+            disconnectReleasingAudioIfNeeded(silent: true)
+            dismiss()
         case .screenshot:
             triggerShutterFlashAndScreenshot()
         case .apps:

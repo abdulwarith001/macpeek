@@ -229,6 +229,23 @@ private struct HostMenuView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                Toggle("Allow Remote Terminal", isOn: Binding(
+                    get: { server.allowRemoteTerminal },
+                    set: { enabled in server.setAllowRemoteTerminal(enabled) }
+                ))
+                .font(.subheadline)
+
+                if server.isTerminalSessionActive {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(.orange)
+                            .frame(width: 7, height: 7)
+                        Text("Terminal session active")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+                }
+
                 Toggle("Launch at Login", isOn: Binding(
                     get: { launchAtLogin },
                     set: { enabled in setLaunchAtLogin(enabled) }

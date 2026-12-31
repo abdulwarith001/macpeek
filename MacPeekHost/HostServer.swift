@@ -38,6 +38,7 @@ struct PairedDeviceRecord: Identifiable, Codable, Equatable, Sendable {
 @Observable
 final class HostServer {
     private static let keepAwakeDefaultsKey = "com.macpeek.host.keepAwake.v1"
+    private static let allowTerminalDefaultsKey = "com.macpeek.host.allowRemoteTerminal.v1"
     private static let savedMuteDefaultsKey = "com.macpeek.host.savedOutputMute.v1"
     private static let maxFailedAttempts = 5
 
@@ -55,6 +56,8 @@ final class HostServer {
     private(set) var failedAuthAttempts: Int = 0
     private(set) var lockoutUntil: Date?
     private(set) var keepMacAwake: Bool = false
+    private(set) var allowRemoteTerminal: Bool = true
+    private(set) var isTerminalSessionActive: Bool = false
 
     private(set) var hasScreenRecording = InputInjector.hasScreenRecordingPermission
     private(set) var hasAccessibility = InputInjector.hasAccessibilityPermission
@@ -74,6 +77,10 @@ final class HostServer {
     @ObservationIgnored private var savedOutputMuteState: UInt32?
     @ObservationIgnored private var incomingTransfers: [UInt32: IncomingFileTransfer] = [:]
     @ObservationIgnored private var activeThumbnailCount = 0
+    @ObservationIgnored private var activeSearchCount = 0
+    @ObservationIgnored private var keepAwakeExpiryTask: Task<Void, Never>?
+    @ObservationIgnored private var keepAwakeExpiresAt: Date?
+    @ObservationIgnored private var terminalSession: TerminalSession?
 
     private struct IncomingFileTransfer {
         let transferID: UInt32
@@ -93,6 +100,11 @@ final class HostServer {
         pairedDevices = PairedDevicesKeychain.load()
         restorePersistedMuteIfNeeded()
         keepMacAwake = UserDefaults.standard.bool(forKey: Self.keepAwakeDefaultsKey)
+        if UserDefaults.standard.object(forKey: Self.allowTerminalDefaultsKey) != nil {
+            allowRemoteTerminal = UserDefaults.standard.bool(forKey: Self.allowTerminalDefaultsKey)
+        } else {
+            allowRemoteTerminal = true
+        }
         if keepMacAwake {
             updateSleepAssertion(enabled: true)
         }
@@ -111,10 +123,30 @@ final class HostServer {
         hasAccessibility = InputInjector.hasAccessibilityPermission
     }
 
+    func setAllowRemoteTerminal(_ enabled: Bool) {
+        allowRemoteTerminal = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.allowTerminalDefaultsKey)
+        if !enabled {
+            if let connection = activeConnection, isTerminalSessionActive {
+                Self.send(
+                    StreamCodec.encodeTerminalClosed(exitCode: -2, message: "Remote Terminal was disabled on your Mac."),
+                    on: connection
+                )
+            }
+            stopTerminalSession()
+        }
+    }
+
     func setKeepMacAwake(_ enabled: Bool) {
+        keepAwakeExpiryTask?.cancel()
+        keepAwakeExpiryTask = nil
+        keepAwakeExpiresAt = nil
         keepMacAwake = enabled
         UserDefaults.standard.set(enabled, forKey: Self.keepAwakeDefaultsKey)
         updateSleepAssertion(enabled: enabled)
+        if let connection = activeConnection {
+            Self.send(StreamCodec.encodeKeepAwakeState(active: enabled, expiresAtUnix: 0), on: connection)
+        }
     }
 
     func beginPairingSession(resetLockout: Bool = true) {
@@ -474,6 +506,13 @@ final class HostServer {
                 Self.send(StreamCodec.encodeStreamInfo(width: dims.width, height: dims.height, hostName: hostName), on: connection)
                 let initialLocked = InputInjector.isScreenLocked
                 Self.send(StreamCodec.encodeLockState(locked: initialLocked), on: connection)
+                if let self {
+                    let awakeState = await self.currentKeepAwakeState()
+                    Self.send(
+                        StreamCodec.encodeKeepAwakeState(active: awakeState.active, expiresAtUnix: awakeState.expiresAtUnix),
+                        on: connection
+                    )
+                }
                 await self?.startLockStateMonitor(for: connection, initialLocked: initialLocked)
 
                 while !Task.isCancelled {
@@ -766,6 +805,41 @@ final class HostServer {
         case .thumbnailRequest:
             handleThumbnailRequest(payload: payload, on: connection)
 
+        case .setKeepAwake:
+            handleSetKeepAwake(payload: payload, on: connection)
+
+        case .searchFiles:
+            handleSearchFiles(payload: payload, on: connection)
+
+        case .listApps:
+            handleListApps(payload: payload, on: connection)
+
+        case .appAction:
+            handleAppAction(payload: payload, on: connection)
+
+        case .systemStatsRequest:
+            handleSystemStatsRequest(payload: payload, on: connection)
+
+        case .terminalOpen:
+            handleTerminalOpen(payload: payload, on: connection)
+
+        case .terminalInput:
+            terminalSession?.writeInput(payload)
+
+        case .terminalResize:
+            if let size = StreamCodec.decodeTerminalSize(payload) {
+                terminalSession?.resize(cols: size.cols, rows: size.rows)
+            }
+
+        case .terminalClose:
+            stopTerminalSession()
+
+        case .launchApp:
+            handleLaunchApp(payload: payload, on: connection)
+
+        case .appIconRequest:
+            handleAppIconRequest(payload: payload, on: connection)
+
         default:
             break
         }
@@ -832,6 +906,7 @@ final class HostServer {
     }
 
     private func disconnectActiveClient() {
+        stopTerminalSession()
         restoreDefaultMacOutputMuteIfNeeded()
         cleanupAllIncomingTransfers()
         heldDragButton = nil
@@ -1426,6 +1501,162 @@ final class HostServer {
             guard self?.activeConnection === connection else { return }
             Self.send(StreamCodec.encodeThumbnailResult(requestID: req.requestID, jpegData: jpeg), on: connection)
         }
+    }
+
+    // MARK: - Productivity Tools Handlers
+
+    private func currentKeepAwakeState() -> (active: Bool, expiresAtUnix: UInt64) {
+        let expires = keepAwakeExpiresAt.map { UInt64(max(0, $0.timeIntervalSince1970)) } ?? 0
+        return (keepMacAwake, expires)
+    }
+
+    private func handleSetKeepAwake(payload: Data, on connection: NWConnection) {
+        guard let minutes = StreamCodec.decodeSetKeepAwake(payload) else { return }
+        keepAwakeExpiryTask?.cancel()
+        keepAwakeExpiryTask = nil
+
+        if minutes == 0 {
+            keepAwakeExpiresAt = nil
+            keepMacAwake = false
+            UserDefaults.standard.set(false, forKey: Self.keepAwakeDefaultsKey)
+            updateSleepAssertion(enabled: false)
+            Self.send(StreamCodec.encodeKeepAwakeState(active: false, expiresAtUnix: 0), on: connection)
+            return
+        }
+
+        keepMacAwake = true
+        UserDefaults.standard.set(true, forKey: Self.keepAwakeDefaultsKey)
+        updateSleepAssertion(enabled: true)
+
+        if minutes == UInt16.max {
+            keepAwakeExpiresAt = nil
+            Self.send(StreamCodec.encodeKeepAwakeState(active: true, expiresAtUnix: 0), on: connection)
+        } else {
+            let expires = Date().addingTimeInterval(TimeInterval(minutes) * 60)
+            keepAwakeExpiresAt = expires
+            let expiresUnix = UInt64(max(0, expires.timeIntervalSince1970))
+            Self.send(StreamCodec.encodeKeepAwakeState(active: true, expiresAtUnix: expiresUnix), on: connection)
+            keepAwakeExpiryTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(Double(minutes) * 60))
+                guard let self, !Task.isCancelled else { return }
+                self.setKeepMacAwake(false)
+            }
+        }
+    }
+
+    private func handleSearchFiles(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeSearchFiles(payload) else { return }
+        guard activeSearchCount < 2 else {
+            let busy = StreamCodec.SearchResultsPayload(query: req.query, files: [], folders: [], error: "Search busy — please try again.")
+            Self.send(StreamCodec.encodeSearchResults(requestID: req.requestID, result: busy), on: connection)
+            return
+        }
+        activeSearchCount += 1
+        Task.detached(priority: .userInitiated) { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    if let self {
+                        self.activeSearchCount = max(0, self.activeSearchCount - 1)
+                    }
+                }
+            }
+            let result = SystemTools.searchHomeFiles(query: req.query)
+            await MainActor.run { [weak self] in
+                guard self?.activeConnection === connection else { return }
+                Self.send(StreamCodec.encodeSearchResults(requestID: req.requestID, result: result), on: connection)
+            }
+        }
+    }
+
+    private func handleListApps(payload: Data, on connection: NWConnection) {
+        guard let requestID = StreamCodec.decodeListApps(payload) else { return }
+        let apps = SystemTools.listAllApps()
+        Self.send(StreamCodec.encodeAppsList(requestID: requestID, apps: apps), on: connection)
+    }
+
+    private func handleLaunchApp(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeLaunchApp(payload) else { return }
+        Task { @MainActor [weak self] in
+            let res = await SystemTools.launchApp(bundleID: req.bundleID)
+            guard self?.activeConnection === connection else { return }
+            Self.send(
+                StreamCodec.encodeAppActionResult(requestID: req.requestID, ok: res.ok, message: res.message),
+                on: connection
+            )
+        }
+    }
+
+    private func handleAppIconRequest(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeAppIconRequest(payload) else { return }
+        let png = SystemTools.renderAppIconPNG(bundleID: req.bundleID)
+        Self.send(StreamCodec.encodeAppIconResult(requestID: req.requestID, pngData: png), on: connection)
+    }
+
+    private func handleAppAction(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeAppAction(payload) else { return }
+        let res = SystemTools.performAppAction(action: req.action, pid: req.pid)
+        Self.send(
+            StreamCodec.encodeAppActionResult(requestID: req.requestID, ok: res.ok, message: res.message),
+            on: connection
+        )
+    }
+
+    private func handleSystemStatsRequest(payload: Data, on connection: NWConnection) {
+        guard let requestID = StreamCodec.decodeSystemStatsRequest(payload) else { return }
+        let stats = SystemTools.collectSystemStats()
+        Self.send(StreamCodec.encodeSystemStats(requestID: requestID, stats: stats), on: connection)
+    }
+
+    private func handleTerminalOpen(payload: Data, on connection: NWConnection) {
+        guard let size = StreamCodec.decodeTerminalSize(payload) else { return }
+        guard allowRemoteTerminal else {
+            Self.send(
+                StreamCodec.encodeTerminalClosed(exitCode: -2, message: "Remote Terminal is disabled on your Mac."),
+                on: connection
+            )
+            return
+        }
+        stopTerminalSession()
+
+        let session = TerminalSession(
+            onOutput: { [weak self, weak connection] data in
+                guard let connection else { return }
+                Task { @MainActor [weak self] in
+                    guard self?.activeConnection === connection else { return }
+                    Self.send(StreamCodec.encodeTerminalOutput(data), on: connection)
+                }
+            },
+            onClosed: { [weak self, weak connection] exitCode, message in
+                guard let connection else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.activeConnection === connection {
+                        Self.send(StreamCodec.encodeTerminalClosed(exitCode: exitCode, message: message), on: connection)
+                    }
+                    self.terminalSession = nil
+                    self.isTerminalSessionActive = false
+                }
+            }
+        )
+
+        do {
+            try session.start(cols: size.cols, rows: size.rows)
+            terminalSession = session
+            isTerminalSessionActive = true
+        } catch {
+            isTerminalSessionActive = false
+            Self.send(
+                StreamCodec.encodeTerminalClosed(exitCode: -1, message: "Could not start shell: \(error.localizedDescription)"),
+                on: connection
+            )
+        }
+    }
+
+    private func stopTerminalSession() {
+        let session = terminalSession
+        terminalSession = nil
+        isTerminalSessionActive = false
+        session?.stop()
     }
 
     nonisolated private static func generateThumbnailJPEG(for fileURL: URL) async -> Data? {

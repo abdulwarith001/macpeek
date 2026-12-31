@@ -29,6 +29,7 @@
 		A100001B0000000000000001 /* AppLockManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001B0000000000000001 /* AppLockManager.swift */; };
 		A100001D0000000000000001 /* WakeOnLANService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001D0000000000000001 /* WakeOnLANService.swift */; };
 		A100001C0000000000000001 /* AppLockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001C0000000000000001 /* AppLockView.swift */; };
+		A100001E0000000000000001 /* ProductivityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001E0000000000000001 /* ProductivityViews.swift */; };
 		A10000100000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000100000000000000001 /* Assets.xcassets */; };
 		A20000020000000000000001 /* StreamProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* StreamProtocolTests.swift */; };
 		A30000010000000000000001 /* StreamProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* StreamProtocol.swift */; };
@@ -37,6 +38,8 @@
 		A30000040000000000000001 /* InputInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000040000000000000001 /* InputInjector.swift */; };
 		A30000050000000000000001 /* HostServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000050000000000000001 /* HostServer.swift */; };
 		A30000060000000000000001 /* MacPeekHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000060000000000000001 /* MacPeekHostApp.swift */; };
+		A30000080000000000000001 /* SystemTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B300000A0000000000000001 /* SystemTools.swift */; };
+		A30000090000000000000001 /* TerminalSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B300000B0000000000000001 /* TerminalSession.swift */; };
 		A30000070000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B30000090000000000000001 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -75,6 +78,7 @@
 		B100001B0000000000000001 /* AppLockManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockManager.swift; sourceTree = "<group>"; };
 		B100001D0000000000000001 /* WakeOnLANService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeOnLANService.swift; sourceTree = "<group>"; };
 		B100001C0000000000000001 /* AppLockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockView.swift; sourceTree = "<group>"; };
+		B100001E0000000000000001 /* ProductivityViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductivityViews.swift; sourceTree = "<group>"; };
 		B10000100000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B10000110000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B20000020000000000000001 /* StreamProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProtocolTests.swift; sourceTree = "<group>"; };
@@ -84,6 +88,8 @@
 		B30000040000000000000001 /* InputInjector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjector.swift; sourceTree = "<group>"; };
 		B30000050000000000000001 /* HostServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostServer.swift; sourceTree = "<group>"; };
 		B30000060000000000000001 /* MacPeekHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPeekHostApp.swift; sourceTree = "<group>"; };
+		B300000A0000000000000001 /* SystemTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemTools.swift; sourceTree = "<group>"; };
+		B300000B0000000000000001 /* TerminalSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSession.swift; sourceTree = "<group>"; };
 		B30000070000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B30000080000000000000001 /* MacPeekHost.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MacPeekHost.entitlements; sourceTree = "<group>"; };
 		B30000090000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -179,6 +185,7 @@
 				B100000F0000000000000001 /* MacKeyBarView.swift */,
 				B10000120000000000000001 /* TrackpadView.swift */,
 				B100001C0000000000000001 /* AppLockView.swift */,
+				B100001E0000000000000001 /* ProductivityViews.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -207,6 +214,8 @@
 				B30000040000000000000001 /* InputInjector.swift */,
 				B30000050000000000000001 /* HostServer.swift */,
 				B30000060000000000000001 /* MacPeekHostApp.swift */,
+				B300000A0000000000000001 /* SystemTools.swift */,
+				B300000B0000000000000001 /* TerminalSession.swift */,
 				B30000070000000000000001 /* Info.plist */,
 				B30000080000000000000001 /* MacPeekHost.entitlements */,
 				B30000090000000000000001 /* Assets.xcassets */,
@@ -386,6 +395,7 @@
 				A100001B0000000000000001 /* AppLockManager.swift in Sources */,
 				A100001D0000000000000001 /* WakeOnLANService.swift in Sources */,
 				A100001C0000000000000001 /* AppLockView.swift in Sources */,
+				A100001E0000000000000001 /* ProductivityViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -407,6 +417,8 @@
 				A30000040000000000000001 /* InputInjector.swift in Sources */,
 				A30000050000000000000001 /* HostServer.swift in Sources */,
 				A30000060000000000000001 /* MacPeekHostApp.swift in Sources */,
+				A30000080000000000000001 /* SystemTools.swift in Sources */,
+				A30000090000000000000001 /* TerminalSession.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

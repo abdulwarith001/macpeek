@@ -68,6 +68,7 @@ struct RemoteSessionView: View {
     @State private var macAudioEnabled = false
     @State private var resumeAudioOnActive = false
     @State private var showSettingsSheet = false
+    @State private var showAppsSheet = false
     @State private var showShutterFlash = false
     @AppStorage("com.macpeek.audio.muteMacSpeakers") private var muteMacSpeakers = true
     @AppStorage("com.macpeek.transfer.destinationPath") private var sendDestinationPath = "Downloads"
@@ -361,6 +362,21 @@ struct RemoteSessionView: View {
                 }
             )
         }
+        .sheet(isPresented: $showAppsSheet) {
+            NavigationStack {
+                MacAppSwitcherView(
+                    streamClient: streamClient,
+                    isConnected: isConnected,
+                    isPresentedAsSheet: true,
+                    onDidOpenApp: {
+                        showAppsSheet = false
+                    }
+                )
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.dark)
+        }
         .sheet(item: $sharedFileItem) { item in
             QuickLookPreviewSheet(
                 url: item.url,
@@ -510,6 +526,17 @@ struct RemoteSessionView: View {
             }
 
             Spacer(minLength: 4)
+
+            Button {
+                showAppsSheet = true
+            } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.subheadline)
+                    .frame(width: 34, height: 34)
+            }
+            .disabled(!isConnected)
+            .opacity(isConnected ? 1 : 0.45)
+            .accessibilityLabel("Mac apps")
 
             Button {
                 toggleMacAudio()
@@ -1401,6 +1428,49 @@ private struct SessionSettingsSheet: View {
                     Text("Swipe down with 3 fingers on the display to take a screenshot.")
                 }
 
+                Section {
+                    NavigationLink {
+                        MacTerminalView(streamClient: streamClient, isConnected: isConnected)
+                    } label: {
+                        Label("Terminal", systemImage: "terminal")
+                    }
+                    .disabled(!isConnected)
+
+                    NavigationLink {
+                        MacAppSwitcherView(
+                            streamClient: streamClient,
+                            isConnected: isConnected,
+                            onDidOpenApp: {
+                                dismiss()
+                            }
+                        )
+                    } label: {
+                        Label("Apps", systemImage: "square.grid.2x2")
+                    }
+                    .disabled(!isConnected)
+
+                    NavigationLink {
+                        MacSystemMonitorView(streamClient: streamClient, isConnected: isConnected)
+                    } label: {
+                        Label("System", systemImage: "gauge.with.dots.needle.33percent")
+                    }
+                    .disabled(!isConnected)
+
+                    NavigationLink {
+                        KeepMacAwakeView(streamClient: streamClient, isConnected: isConnected)
+                    } label: {
+                        HStack {
+                            Label("Keep Mac Awake", systemImage: "cup.and.saucer")
+                            Spacer()
+                            Text(streamClient.keepAwakeActive ? "On" : "Off")
+                                .foregroundStyle(streamClient.keepAwakeActive ? .green : .secondary)
+                        }
+                    }
+                    .disabled(!isConnected)
+                } header: {
+                    Text("Tools")
+                }
+
                 Section("Display") {
                     NavigationLink {
                         OrientationPickerView(
@@ -1983,6 +2053,13 @@ private struct MacFileBrowserView: View {
     @State private var requestedThumbnails: Set<String> = []
 
     @State private var pendingDownloadFile: StreamCodec.DirFileEntry?
+    @State private var pendingDownloadPath: String?
+    @State private var searchText = ""
+    @State private var searchResults: [StreamCodec.SearchResultFile] = []
+    @State private var searchFolders: [StreamCodec.SearchResultFolder] = []
+    @State private var isSearching = false
+    @State private var searchError: String?
+    @State private var searchTask: Task<Void, Never>?
     @State private var activeTask: Task<Void, Never>?
     @State private var transferBanner: (label: String, name: String, progress: Double)?
     @State private var statusToast: String?
@@ -2026,115 +2103,10 @@ private struct MacFileBrowserView: View {
     var body: some View {
         ZStack {
             List {
-                Section("Quick Shortcuts") {
-                    ForEach(shortcuts, id: \.path) { item in
-                        Button {
-                            Task { await load(path: item.path) }
-                        } label: {
-                            HStack {
-                                Label(item.label, systemImage: item.icon)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                if currentPath == item.path {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.tint)
-                                        .font(.footnote.weight(.semibold))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section {
-                    if !currentPath.isEmpty {
-                        Button {
-                            let parent = currentPath.split(separator: "/").dropLast().joined(separator: "/")
-                            Task { await load(path: parent) }
-                        } label: {
-                            Label("Up One Folder", systemImage: "arrow.up.left")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if isLoading {
-                        HStack {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Loading…")
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if let errorMessage {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(errorMessage)
-                                .font(.subheadline)
-                                .foregroundStyle(.orange)
-                            Button("Retry") {
-                                Task { await load(path: currentPath) }
-                            }
-                            .font(.subheadline.weight(.medium))
-                        }
-                    } else if folders.isEmpty && files.isEmpty {
-                        Text("Empty folder")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(folders, id: \.self) { folder in
-                            let nextPath = currentPath.isEmpty ? folder : "\(currentPath)/\(folder)"
-                            Button {
-                                Task { await load(path: nextPath) }
-                            } label: {
-                                HStack {
-                                    Label(folder, systemImage: "folder.fill")
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                        }
-
-                        ForEach(files, id: \.self) { file in
-                            let filePath = relativePath(for: file)
-                            HStack(spacing: 12) {
-                                if let image = thumbnails[filePath] {
-                                    Image(uiImage: image)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 34, height: 34)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                } else {
-                                    Image(systemName: "doc.fill")
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 34, height: 34)
-                                }
-                                Text(file.name)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                guard activeTask == nil, peekState == nil else { return }
-                                pendingDownloadFile = file
-                            }
-                            .onLongPressGesture(minimumDuration: 0.35) {
-                                guard activeTask == nil, peekState == nil else { return }
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                startPeekPreview(file)
-                            }
-                            .task(id: filePath) {
-                                await loadThumbnailIfNeeded(fileName: file.name, relativePath: filePath)
-                            }
-                        }
-                    }
-                } header: {
-                    Text(displayCurrentPath)
-                        .textCase(nil)
-                } footer: {
-                    Text("Tap to download. Long-press to preview.")
+                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchResultsSection
+                } else {
+                    browseSections
                 }
             }
 
@@ -2199,17 +2171,26 @@ private struct MacFileBrowserView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.88), value: peekState?.id)
         .navigationTitle("Download")
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search files on Mac")
+        .onChange(of: searchText) { _, newValue in
+            scheduleSearch(query: newValue)
+        }
         .alert(
             "Download File?",
             isPresented: Binding(
                 get: { pendingDownloadFile != nil },
-                set: { if !$0 { pendingDownloadFile = nil } }
+                set: {
+                    if !$0 {
+                        pendingDownloadFile = nil
+                        pendingDownloadPath = nil
+                    }
+                }
             ),
             presenting: pendingDownloadFile
         ) { file in
             Button("Cancel", role: .cancel) {}
             Button("Download") {
-                startDirectDownload(file)
+                startDirectDownload(file, relativePathOverride: pendingDownloadPath)
             }
         } message: { file in
             let sizeText = ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file)
@@ -2233,8 +2214,261 @@ private struct MacFileBrowserView: View {
             await load(path: initialPath)
         }
         .onDisappear {
+            searchTask?.cancel()
             cancelActiveTransfer()
             closePeekPreview()
+        }
+    }
+
+    @ViewBuilder
+    private var searchResultsSection: some View {
+        if isSearching {
+            Section("Search Results") {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Searching Mac…").foregroundStyle(.secondary)
+                }
+            }
+        } else if let searchError {
+            Section("Search Results") {
+                Text(searchError)
+                    .font(.subheadline)
+                    .foregroundStyle(.orange)
+            }
+        } else if searchFolders.isEmpty && searchResults.isEmpty {
+            Section("Search Results") {
+                Text("No matching files or folders found.")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            if !searchFolders.isEmpty {
+                Section("Folders") {
+                    ForEach(searchFolders) { folder in
+                        let parentLabel = (folder.relativePath as NSString).deletingLastPathComponent
+                        Button {
+                            openSearchFolder(folder.relativePath)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(.tint)
+                                    .frame(width: 34, height: 34)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(folder.name)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text(parentLabel.isEmpty ? "~" : "~/\(parentLabel)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !searchResults.isEmpty {
+                Section {
+                    ForEach(searchResults) { item in
+                        searchResultRow(for: item)
+                    }
+                } header: {
+                    Text("Files")
+                } footer: {
+                    Text("Tap to download. Long-press to preview. Tap folder icon to open its location.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchResultRow(for item: StreamCodec.SearchResultFile) -> some View {
+        let fileEntry = StreamCodec.DirFileEntry(name: item.name, size: item.size)
+        let folderPath = (item.relativePath as NSString).deletingLastPathComponent
+        HStack(spacing: 10) {
+            if let image = thumbnails[item.relativePath] {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+                Image(systemName: "doc.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(folderPath.isEmpty ? "~" : "~/\(folderPath)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button {
+                openSearchFolder(folderPath)
+            } label: {
+                Image(systemName: "folder")
+                    .font(.subheadline)
+                    .foregroundStyle(.tint)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show in folder")
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard activeTask == nil, peekState == nil else { return }
+            pendingDownloadPath = item.relativePath
+            pendingDownloadFile = fileEntry
+        }
+        .onLongPressGesture(minimumDuration: 0.35) {
+            guard activeTask == nil, peekState == nil else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            startPeekPreview(fileEntry, relativePathOverride: item.relativePath)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("Show Folder") {
+                openSearchFolder(folderPath)
+            }
+            .tint(.blue)
+        }
+        .task(id: item.relativePath) {
+            await loadThumbnailIfNeeded(fileName: item.name, relativePath: item.relativePath)
+        }
+    }
+
+    private func openSearchFolder(_ folderPath: String) {
+        searchTask?.cancel()
+        searchText = ""
+        searchResults = []
+        searchFolders = []
+        searchError = nil
+        isSearching = false
+        Task { await load(path: folderPath) }
+    }
+
+    @ViewBuilder
+    private var browseSections: some View {
+        Section("Quick Shortcuts") {
+            ForEach(shortcuts, id: \.path) { item in
+                Button {
+                    Task { await load(path: item.path) }
+                } label: {
+                    HStack {
+                        Label(item.label, systemImage: item.icon)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if currentPath == item.path {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .font(.footnote.weight(.semibold))
+                        }
+                    }
+                }
+            }
+        }
+
+        Section {
+            if !currentPath.isEmpty {
+                Button {
+                    let parent = currentPath.split(separator: "/").dropLast().joined(separator: "/")
+                    Task { await load(path: parent) }
+                } label: {
+                    Label("Up One Folder", systemImage: "arrow.up.left")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if isLoading {
+                HStack {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Loading…")
+                        .foregroundStyle(.secondary)
+                }
+            } else if let errorMessage {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.orange)
+                    Button("Retry") {
+                        Task { await load(path: currentPath) }
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+            } else if folders.isEmpty && files.isEmpty {
+                Text("Empty folder")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(folders, id: \.self) { folder in
+                    let nextPath = currentPath.isEmpty ? folder : "\(currentPath)/\(folder)"
+                    Button {
+                        Task { await load(path: nextPath) }
+                    } label: {
+                        HStack {
+                            Label(folder, systemImage: "folder.fill")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+
+                ForEach(files, id: \.self) { file in
+                    let filePath = relativePath(for: file)
+                    HStack(spacing: 12) {
+                        if let image = thumbnails[filePath] {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 34, height: 34)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        } else {
+                            Image(systemName: "doc.fill")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, height: 34)
+                        }
+                        Text(file.name)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard activeTask == nil, peekState == nil else { return }
+                        pendingDownloadPath = filePath
+                        pendingDownloadFile = file
+                    }
+                    .onLongPressGesture(minimumDuration: 0.35) {
+                        guard activeTask == nil, peekState == nil else { return }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        startPeekPreview(file)
+                    }
+                    .task(id: filePath) {
+                        await loadThumbnailIfNeeded(fileName: file.name, relativePath: filePath)
+                    }
+                }
+            }
+        } header: {
+            Text(displayCurrentPath)
+                .textCase(nil)
+        } footer: {
+            Text("Tap to download. Long-press to preview.")
         }
     }
 
@@ -2375,8 +2609,44 @@ private struct MacFileBrowserView: View {
         thumbnails[relativePath] = image
     }
 
-    private func startPeekPreview(_ file: StreamCodec.DirFileEntry) {
-        let path = relativePath(for: file)
+    private func scheduleSearch(query: String) {
+        searchTask?.cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResults = []
+            searchFolders = []
+            searchError = nil
+            isSearching = false
+            return
+        }
+        guard trimmed.count >= 2 else {
+            searchResults = []
+            searchFolders = []
+            searchError = "Enter at least 2 characters."
+            isSearching = false
+            return
+        }
+        isSearching = true
+        searchError = nil
+        searchTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            do {
+                let res = try await streamClient.searchFiles(query: trimmed)
+                guard !Task.isCancelled else { return }
+                searchResults = res.files
+                searchFolders = res.folders ?? []
+                searchError = res.error
+            } catch {
+                guard !Task.isCancelled else { return }
+                searchError = error.localizedDescription
+            }
+            isSearching = false
+        }
+    }
+
+    private func startPeekPreview(_ file: StreamCodec.DirFileEntry, relativePathOverride: String? = nil) {
+        let path = relativePathOverride ?? relativePath(for: file)
         peekState = .loading(path: path, name: file.name, size: file.size, progress: 0)
         activeTask = Task { @MainActor in
             defer { activeTask = nil }
@@ -2415,8 +2685,8 @@ private struct MacFileBrowserView: View {
         peekState = nil
     }
 
-    private func startDirectDownload(_ file: StreamCodec.DirFileEntry) {
-        let path = relativePath(for: file)
+    private func startDirectDownload(_ file: StreamCodec.DirFileEntry, relativePathOverride: String? = nil) {
+        let path = relativePathOverride ?? relativePath(for: file)
         transferBanner = ("Downloading", file.name, 0)
         activeTask = Task { @MainActor in
             defer {

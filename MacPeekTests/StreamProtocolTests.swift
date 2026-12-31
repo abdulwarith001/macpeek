@@ -342,4 +342,129 @@ final class StreamProtocolTests: XCTestCase {
         XCTAssertEqual(decodedThumbEmpty?.requestID, 56)
         XCTAssertNil(decodedThumbEmpty?.jpegData)
     }
+
+    func testProductivityToolsCodecsAndSanitizers() {
+        // Keep Awake
+        let awakeReq = StreamCodec.encodeSetKeepAwake(durationMinutes: 60)
+        XCTAssertEqual(awakeReq[0], StreamMessageType.setKeepAwake.rawValue)
+        XCTAssertEqual(StreamCodec.decodeSetKeepAwake(Data(awakeReq.dropFirst(StreamConstants.headerSize))), 60)
+
+        let awakeState = StreamCodec.encodeKeepAwakeState(active: true, expiresAtUnix: 1_799_000_000)
+        let decodedAwake = StreamCodec.decodeKeepAwakeState(Data(awakeState.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedAwake?.active, true)
+        XCTAssertEqual(decodedAwake?.expiresAtUnix, 1_799_000_000)
+
+        // Search Files & Query Sanitizer
+        XCTAssertNil(StreamCodec.sanitizeSearchQuery(""))
+        XCTAssertNil(StreamCodec.sanitizeSearchQuery("a"))
+        XCTAssertEqual(StreamCodec.sanitizeSearchQuery("  report\0\n.pdf  "), "report.pdf")
+        XCTAssertNil(StreamCodec.sanitizeSearchQuery(String(repeating: "x", count: 121)))
+
+        let searchReq = StreamCodec.encodeSearchFiles(requestID: 12, query: "invoice")
+        let decodedSearch = StreamCodec.decodeSearchFiles(Data(searchReq.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedSearch?.requestID, 12)
+        XCTAssertEqual(decodedSearch?.query, "invoice")
+
+        let searchRes = StreamCodec.SearchResultsPayload(
+            query: "invoice",
+            files: [
+                StreamCodec.SearchResultFile(name: "invoice.pdf", relativePath: "Documents/invoice.pdf", size: 2048, modifiedUnix: 1234)
+            ],
+            folders: [
+                StreamCodec.SearchResultFolder(name: "Invoices", relativePath: "Documents/Invoices")
+            ],
+            error: nil
+        )
+        let encodedRes = StreamCodec.encodeSearchResults(requestID: 12, result: searchRes)
+        let decodedRes = StreamCodec.decodeSearchResults(Data(encodedRes.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedRes?.requestID, 12)
+        XCTAssertEqual(decodedRes?.result, searchRes)
+
+        // App Switcher, Launch & Actions
+        let listAppsReq = StreamCodec.encodeListApps(requestID: 3)
+        XCTAssertEqual(StreamCodec.decodeListApps(Data(listAppsReq.dropFirst(StreamConstants.headerSize))), 3)
+
+        let apps = [
+            StreamCodec.MacAppInfo(pid: 420, name: "Xcode", bundleID: "com.apple.dt.Xcode", isActive: true, isRunning: true),
+            StreamCodec.MacAppInfo(pid: 0, name: "Safari", bundleID: "com.apple.Safari", isActive: false, isRunning: false)
+        ]
+        let appsPacket = StreamCodec.encodeAppsList(requestID: 3, apps: apps)
+        let decodedApps = StreamCodec.decodeAppsList(Data(appsPacket.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedApps?.apps, apps)
+
+        let launchPacket = StreamCodec.encodeLaunchApp(requestID: 9, bundleID: "com.apple.Safari")
+        let decodedLaunch = StreamCodec.decodeLaunchApp(Data(launchPacket.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedLaunch?.requestID, 9)
+        XCTAssertEqual(decodedLaunch?.bundleID, "com.apple.Safari")
+
+        let iconReq = StreamCodec.encodeAppIconRequest(requestID: 15, bundleID: "com.apple.Safari")
+        let decodedIconReq = StreamCodec.decodeAppIconRequest(Data(iconReq.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedIconReq?.requestID, 15)
+        XCTAssertEqual(decodedIconReq?.bundleID, "com.apple.Safari")
+
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let iconRes = StreamCodec.encodeAppIconResult(requestID: 15, pngData: png)
+        let decodedIconRes = StreamCodec.decodeAppIconResult(Data(iconRes.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedIconRes?.requestID, 15)
+        XCTAssertEqual(decodedIconRes?.pngData, png)
+
+        let appAct = StreamCodec.encodeAppAction(requestID: 4, action: .forceQuit, pid: 420)
+        let decodedAct = StreamCodec.decodeAppAction(Data(appAct.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedAct?.requestID, 4)
+        XCTAssertEqual(decodedAct?.action, .forceQuit)
+        XCTAssertEqual(decodedAct?.pid, 420)
+
+        let appRes = StreamCodec.encodeAppActionResult(requestID: 4, ok: true, message: "Force quit Xcode.")
+        let decodedAppRes = StreamCodec.decodeAppActionResult(Data(appRes.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedAppRes?.ok, true)
+        XCTAssertEqual(decodedAppRes?.message, "Force quit Xcode.")
+
+        // System Stats
+        let statsReq = StreamCodec.encodeSystemStatsRequest(requestID: 7)
+        XCTAssertEqual(StreamCodec.decodeSystemStatsRequest(Data(statsReq.dropFirst(StreamConstants.headerSize))), 7)
+
+        let stats = StreamCodec.SystemStatsPayload(
+            cpuPercent: 24.5,
+            memoryUsedBytes: 8_000_000_000,
+            memoryTotalBytes: 16_000_000_000,
+            diskFreeBytes: 120_000_000_000,
+            diskTotalBytes: 512_000_000_000,
+            batteryPercent: 84,
+            isCharging: true,
+            isPluggedIn: true,
+            topProcesses: [
+                StreamCodec.MacProcessInfo(pid: 420, name: "Google Chrome", memoryBytes: 2_000_000_000, cpuPercent: 10, isGUI: true, helperCount: 4)
+            ]
+        )
+        let statsPacket = StreamCodec.encodeSystemStats(requestID: 7, stats: stats)
+        let decodedStats = StreamCodec.decodeSystemStats(Data(statsPacket.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedStats?.stats, stats)
+
+        // Terminal
+        let termOpen = StreamCodec.encodeTerminalOpen(cols: 999, rows: 1)
+        let decodedSize = StreamCodec.decodeTerminalSize(Data(termOpen.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedSize?.cols, 400)
+        XCTAssertEqual(decodedSize?.rows, 5)
+
+        let termClosed = StreamCodec.encodeTerminalClosed(exitCode: 137, message: "Killed")
+        let decodedClosed = StreamCodec.decodeTerminalClosed(Data(termClosed.dropFirst(StreamConstants.headerSize)))
+        XCTAssertEqual(decodedClosed?.exitCode, 137)
+        XCTAssertEqual(decodedClosed?.message, "Killed")
+
+        // ANSI Stripping & Cross-Packet Backspace/CR Redraws
+        let ansi = "\u{001B}[32mhello\u{001B}[0m\r\n\u{001B}]0;title\u{0007}world"
+        XCTAssertEqual(MacTerminalView.stripANSI(ansi), "hello\nworld")
+
+        var liveBuf = ""
+        MacTerminalView.appendTerminalOutput("user % ", to: &liveBuf)
+        MacTerminalView.appendTerminalOutput("l", to: &liveBuf)
+        MacTerminalView.appendTerminalOutput("\u{0008}ls\u{001B}[?2004l\r\r\n", to: &liveBuf)
+        XCTAssertEqual(liveBuf, "user % ls\n")
+
+        var promptBuf = ""
+        MacTerminalView.appendTerminalOutput("user % ", to: &promptBuf)
+        MacTerminalView.appendTerminalOutput("n", to: &promptBuf)
+        MacTerminalView.appendTerminalOutput("\u{0008}node -v\u{001B}[?2004l\r\n", to: &promptBuf)
+        XCTAssertEqual(promptBuf, "user % node -v\n")
+    }
 }

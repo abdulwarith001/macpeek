@@ -11,6 +11,8 @@ import Observation
 final class StreamClient {
     private(set) var state: StreamSessionState = .idle
     private(set) var desktopSize: CGSize = .zero
+    private(set) var keepAwakeActive = false
+    private(set) var keepAwakeExpiresAt: Date?
 
     @ObservationIgnored var onPairedCredential: ((PairedCredential) -> Void)?
     @ObservationIgnored var onWakeAddresses: (([String]) -> Void)?
@@ -19,6 +21,8 @@ final class StreamClient {
     @ObservationIgnored var onAudioFrame: ((UInt32, UInt8, Data) -> Void)?
     @ObservationIgnored var onLockStateChange: ((Bool) -> Void)?
     @ObservationIgnored var onUnlockResult: ((Bool, String) -> Void)?
+    @ObservationIgnored var onTerminalOutput: ((Data) -> Void)?
+    @ObservationIgnored var onTerminalClosed: ((Int32, String) -> Void)?
 
     @ObservationIgnored private var connection: NWConnection?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
@@ -28,6 +32,11 @@ final class StreamClient {
     @ObservationIgnored private var nextRequestID: UInt32 = 1
     @ObservationIgnored private var pendingDirRequests: [UInt32: CheckedContinuation<StreamCodec.DirListingPayload, Error>] = [:]
     @ObservationIgnored private var pendingThumbRequests: [UInt32: CheckedContinuation<Data?, Never>] = [:]
+    @ObservationIgnored private var pendingAppIconRequests: [UInt32: CheckedContinuation<Data?, Never>] = [:]
+    @ObservationIgnored private var pendingSearchRequests: [UInt32: CheckedContinuation<StreamCodec.SearchResultsPayload, Error>] = [:]
+    @ObservationIgnored private var pendingAppsRequests: [UInt32: CheckedContinuation<[StreamCodec.MacAppInfo], Error>] = [:]
+    @ObservationIgnored private var pendingAppActionResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
+    @ObservationIgnored private var pendingSystemStatsRequests: [UInt32: CheckedContinuation<StreamCodec.SystemStatsPayload, Error>] = [:]
     @ObservationIgnored private var pendingFileResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
     @ObservationIgnored private var earlyFileResults: [UInt32: (ok: Bool, message: String)] = [:]
     @ObservationIgnored private var activeTransferIDs: Set<UInt32> = []
@@ -248,6 +257,63 @@ final class StreamClient {
                             }
                         }
 
+                    case .keepAwakeState:
+                        if let state = StreamCodec.decodeKeepAwakeState(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.keepAwakeActive = state.active
+                                self?.keepAwakeExpiresAt = state.expiresAtUnix > 0
+                                    ? Date(timeIntervalSince1970: TimeInterval(state.expiresAtUnix))
+                                    : nil
+                            }
+                        }
+
+                    case .searchResults:
+                        if let (requestID, result) = StreamCodec.decodeSearchResults(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingSearchRequests.removeValue(forKey: requestID)?.resume(returning: result)
+                            }
+                        }
+
+                    case .appsList:
+                        if let (requestID, apps) = StreamCodec.decodeAppsList(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingAppsRequests.removeValue(forKey: requestID)?.resume(returning: apps)
+                            }
+                        }
+
+                    case .appActionResult:
+                        if let (requestID, ok, message) = StreamCodec.decodeAppActionResult(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingAppActionResults.removeValue(forKey: requestID)?.resume(returning: (ok, message))
+                            }
+                        }
+
+                    case .systemStats:
+                        if let (requestID, stats) = StreamCodec.decodeSystemStats(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingSystemStatsRequests.removeValue(forKey: requestID)?.resume(returning: stats)
+                            }
+                        }
+
+                    case .terminalOutput:
+                        await MainActor.run { [weak self] in
+                            self?.onTerminalOutput?(payload)
+                        }
+
+                    case .terminalClosed:
+                        if let closed = StreamCodec.decodeTerminalClosed(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.onTerminalClosed?(closed.exitCode, closed.message)
+                            }
+                        }
+
+                    case .appIconResult:
+                        if let icon = StreamCodec.decodeAppIconResult(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingAppIconRequests.removeValue(forKey: icon.requestID)?.resume(returning: icon.pngData)
+                            }
+                        }
+
                     default:
                         break
                     }
@@ -402,6 +468,32 @@ final class StreamClient {
         for continuation in thumbs.values {
             continuation.resume(returning: nil)
         }
+        let appIcons = pendingAppIconRequests
+        pendingAppIconRequests.removeAll()
+        for continuation in appIcons.values {
+            continuation.resume(returning: nil)
+        }
+        let searches = pendingSearchRequests
+        pendingSearchRequests.removeAll()
+        for continuation in searches.values {
+            continuation.resume(throwing: error)
+        }
+        let appsPending = pendingAppsRequests
+        pendingAppsRequests.removeAll()
+        for continuation in appsPending.values {
+            continuation.resume(throwing: error)
+        }
+        let appActions = pendingAppActionResults
+        pendingAppActionResults.removeAll()
+        for continuation in appActions.values {
+            continuation.resume(throwing: error)
+        }
+        let statsPending = pendingSystemStatsRequests
+        pendingSystemStatsRequests.removeAll()
+        for continuation in statsPending.values {
+            continuation.resume(throwing: error)
+        }
+        onTerminalClosed?(-1, "Disconnected from Mac.")
     }
 
     /// Cancels in-flight file uploads or downloads without closing the Mac stream.
@@ -723,6 +815,135 @@ final class StreamClient {
         onProgress: @MainActor (String, Double) -> Void,
         continuation: CheckedContinuation<(url: URL, fileName: String), Error>
     )] = [:]
+
+    func setKeepAwake(durationMinutes: UInt16) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeSetKeepAwake(durationMinutes: durationMinutes), on: conn)
+    }
+
+    func searchFiles(query: String) async throws -> StreamCodec.SearchResultsPayload {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingSearchRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeSearchFiles(requestID: requestID, query: query), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                self?.pendingSearchRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("File search timed out.")
+                )
+            }
+        }
+    }
+
+    func listApps() async throws -> [StreamCodec.MacAppInfo] {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingAppsRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeListApps(requestID: requestID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.pendingAppsRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out loading running apps.")
+                )
+            }
+        }
+    }
+
+    func performAppAction(_ action: StreamCodec.AppActionKind, pid: Int32) async throws -> (ok: Bool, message: String) {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingAppActionResults[requestID] = continuation
+            Self.send(StreamCodec.encodeAppAction(requestID: requestID, action: action, pid: pid), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.pendingAppActionResults.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("App action timed out.")
+                )
+            }
+        }
+    }
+
+    func launchApp(bundleID: String) async throws -> (ok: Bool, message: String) {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingAppActionResults[requestID] = continuation
+            Self.send(StreamCodec.encodeLaunchApp(requestID: requestID, bundleID: bundleID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                self?.pendingAppActionResults.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Launching app timed out.")
+                )
+            }
+        }
+    }
+
+    func fetchSystemStats() async throws -> StreamCodec.SystemStatsPayload {
+        guard let conn = connection else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingSystemStatsRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeSystemStatsRequest(requestID: requestID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.pendingSystemStatsRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out reading system stats.")
+                )
+            }
+        }
+    }
+
+    func openTerminal(cols: UInt16 = 60, rows: UInt16 = 24) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeTerminalOpen(cols: cols, rows: rows), on: conn)
+    }
+
+    func sendTerminalInput(_ data: Data) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeTerminalInput(data), on: conn)
+    }
+
+    func resizeTerminal(cols: UInt16, rows: UInt16) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeTerminalResize(cols: cols, rows: rows), on: conn)
+    }
+
+    func closeTerminal() {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeTerminalClose(), on: conn)
+    }
+
+    func fetchAppIcon(bundleID: String) async -> Data? {
+        guard let conn = connection, !bundleID.isEmpty else { return nil }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return await withCheckedContinuation { continuation in
+            pendingAppIconRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeAppIconRequest(requestID: requestID, bundleID: bundleID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                self?.pendingAppIconRequests.removeValue(forKey: requestID)?.resume(returning: nil)
+            }
+        }
+    }
 
     func fetchThumbnail(relativeFilePath: String) async -> Data? {
         guard let conn = connection else { return nil }

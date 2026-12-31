@@ -82,6 +82,15 @@ final class AppLockManager {
     @ObservationIgnored private var shieldWindow: UIWindow?
     @ObservationIgnored private var needsAutoPrompt = true
     @ObservationIgnored private var awaitingAuthDismissal = false
+    private static var activeInAppBiometryCount = 0
+
+    static func beginInAppBiometry() {
+        activeInAppBiometryCount += 1
+    }
+
+    static func endInAppBiometry() {
+        activeInAppBiometryCount = max(0, activeInAppBiometryCount - 1)
+    }
 
     init() {
         isCompromised = DeviceIntegrity.isEnvironmentCompromised()
@@ -91,6 +100,11 @@ final class AppLockManager {
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .inactive:
+            // Don't cover active in-app Face ID sheets (e.g. Terminal, Mac Unlock, Save Password).
+            // The App Switcher privacy cover still activates for every real app interruption.
+            if !isLocked && Self.activeInAppBiometryCount > 0 {
+                return
+            }
             // Show privacy cover immediately so the iOS App Switcher never leaks Mac/TV screens.
             isShieldVisible = true
             updateShieldWindow()

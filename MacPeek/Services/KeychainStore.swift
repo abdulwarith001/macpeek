@@ -153,6 +153,11 @@ enum KeychainStore {
             )
         }
 
+        await MainActor.run { AppLockManager.beginInAppBiometry() }
+        defer {
+            Task { @MainActor in AppLockManager.endInAppBiometry() }
+        }
+
         do {
             let ok = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
             guard ok else {
@@ -233,7 +238,12 @@ enum KeychainStore {
 
     /// Prompts Face ID and returns raw UTF-8 password bytes (caller must wipe with `resetBytes`).
     static func readMacPasswordData(for macID: UUID, reason: String) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        await MainActor.run { AppLockManager.beginInAppBiometry() }
+        defer {
+            Task { @MainActor in AppLockManager.endInAppBiometry() }
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let context = LAContext()
                 context.localizedReason = reason

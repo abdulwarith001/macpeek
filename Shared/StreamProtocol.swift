@@ -37,6 +37,17 @@ enum StreamMessageType: UInt8, Sendable {
     case filePullRequest = 23
     case captureScreenshot = 24
     case thumbnailRequest = 25
+    case setKeepAwake = 26
+    case searchFiles = 27
+    case listApps = 28
+    case appAction = 29
+    case systemStatsRequest = 30
+    case terminalOpen = 31
+    case terminalInput = 32
+    case terminalResize = 33
+    case terminalClose = 34
+    case launchApp = 35
+    case appIconRequest = 36
 
     // Host -> Client
     case authResult = 100
@@ -55,6 +66,14 @@ enum StreamMessageType: UInt8, Sendable {
     case filePullChunk = 113
     case filePullEnd = 114
     case thumbnailResult = 115
+    case keepAwakeState = 116
+    case searchResults = 117
+    case appsList = 118
+    case appActionResult = 119
+    case systemStats = 120
+    case terminalOutput = 121
+    case terminalClosed = 122
+    case appIconResult = 123
 }
 
 enum StreamMouseButton: UInt8, Sendable {
@@ -903,6 +922,364 @@ enum StreamCodec {
             result.append(formatted)
         }
         return result
+    }
+
+    // MARK: - Productivity Tools (Keep Awake, Search, Apps, System Monitor, Terminal)
+
+    enum AppActionKind: UInt8, Sendable {
+        case activate = 0
+        case quit = 1
+        case forceQuit = 2
+    }
+
+    struct KeepAwakeStatePayload: Codable, Equatable, Sendable {
+        let active: Bool
+        /// Unix timestamp in seconds when awake assertion auto-expires; `0` means indefinite or inactive.
+        let expiresAtUnix: UInt64
+    }
+
+    struct SearchResultFile: Codable, Equatable, Sendable, Identifiable {
+        let name: String
+        let relativePath: String
+        let size: UInt64
+        let modifiedUnix: UInt64
+
+        var id: String { relativePath }
+    }
+
+    struct SearchResultFolder: Codable, Equatable, Sendable, Identifiable {
+        let name: String
+        let relativePath: String
+
+        var id: String { relativePath }
+    }
+
+    struct SearchResultsPayload: Codable, Equatable, Sendable {
+        let query: String
+        let files: [SearchResultFile]
+        let folders: [SearchResultFolder]?
+        let error: String?
+
+        init(query: String, files: [SearchResultFile], folders: [SearchResultFolder]? = nil, error: String? = nil) {
+            self.query = query
+            self.files = files
+            self.folders = folders
+            self.error = error
+        }
+    }
+
+    struct MacAppInfo: Codable, Equatable, Sendable, Identifiable {
+        let pid: Int32
+        let name: String
+        let bundleID: String
+        let isActive: Bool
+        let isRunning: Bool
+
+        var id: String {
+            bundleID.isEmpty ? "app:\(pid):\(name)" : bundleID
+        }
+
+        init(pid: Int32, name: String, bundleID: String, isActive: Bool, isRunning: Bool = true) {
+            self.pid = pid
+            self.name = name
+            self.bundleID = bundleID
+            self.isActive = isActive
+            self.isRunning = isRunning
+        }
+    }
+
+    struct MacProcessInfo: Codable, Equatable, Sendable, Identifiable {
+        let pid: Int32
+        let name: String
+        let memoryBytes: UInt64
+        let cpuPercent: Float
+        let isGUI: Bool
+        let helperCount: Int
+
+        var id: String {
+            isGUI ? "gui:\(name)" : "proc:\(pid)"
+        }
+
+        init(pid: Int32, name: String, memoryBytes: UInt64, cpuPercent: Float, isGUI: Bool, helperCount: Int = 0) {
+            self.pid = pid
+            self.name = name
+            self.memoryBytes = memoryBytes
+            self.cpuPercent = cpuPercent
+            self.isGUI = isGUI
+            self.helperCount = helperCount
+        }
+    }
+
+    struct SystemStatsPayload: Codable, Equatable, Sendable {
+        let cpuPercent: Float
+        let memoryUsedBytes: UInt64
+        let memoryTotalBytes: UInt64
+        let diskFreeBytes: UInt64
+        let diskTotalBytes: UInt64
+        let batteryPercent: Int?
+        let isCharging: Bool
+        let isPluggedIn: Bool
+        let topProcesses: [MacProcessInfo]
+    }
+
+    static func sanitizeSearchQuery(_ raw: String) -> String? {
+        let cleaned = raw
+            .replacingOccurrences(of: "\0", with: "")
+            .unicodeScalars
+            .filter { !CharacterSet.controlCharacters.contains($0) }
+            .map(String.init)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned.count >= 2, cleaned.utf8.count <= 120 else {
+            return nil
+        }
+        return cleaned
+    }
+
+    static func encodeSetKeepAwake(durationMinutes: UInt16) -> Data {
+        var data = Data()
+        appendUInt16BE(durationMinutes, to: &data)
+        return encodePacket(type: .setKeepAwake, payload: data)
+    }
+
+    static func decodeSetKeepAwake(_ payload: Data) -> UInt16? {
+        guard payload.count == 2 else { return nil }
+        return readUInt16BE(payload, at: 0)
+    }
+
+    static func encodeKeepAwakeState(active: Bool, expiresAtUnix: UInt64) -> Data {
+        var data = Data([active ? 1 : 0])
+        appendUInt64BE(expiresAtUnix, to: &data)
+        return encodePacket(type: .keepAwakeState, payload: data)
+    }
+
+    static func decodeKeepAwakeState(_ payload: Data) -> KeepAwakeStatePayload? {
+        guard payload.count == 9 else { return nil }
+        let active = payload[payload.startIndex] != 0
+        let expires = readUInt64BE(payload, at: 1)
+        return KeepAwakeStatePayload(active: active, expiresAtUnix: expires)
+    }
+
+    static func encodeSearchFiles(requestID: UInt32, query: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(Data(query.prefix(120).utf8))
+        return encodePacket(type: .searchFiles, payload: data)
+    }
+
+    static func decodeSearchFiles(_ payload: Data) -> (requestID: UInt32, query: String)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let query = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return (requestID, query)
+    }
+
+    static func encodeSearchResults(requestID: UInt32, result: SearchResultsPayload) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        let encoded = (try? JSONEncoder().encode(result)) ?? Data("{\"query\":\"\",\"files\":[]}".utf8)
+        data.append(encoded)
+        return encodePacket(type: .searchResults, payload: data)
+    }
+
+    static func decodeSearchResults(_ payload: Data) -> (requestID: UInt32, result: SearchResultsPayload)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        guard let result = try? JSONDecoder().decode(SearchResultsPayload.self, from: Data(payload[(s + 4)..<payload.endIndex])) else {
+            return nil
+        }
+        return (requestID, result)
+    }
+
+    static func encodeListApps(requestID: UInt32) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        return encodePacket(type: .listApps, payload: data)
+    }
+
+    static func decodeListApps(_ payload: Data) -> UInt32? {
+        guard payload.count == 4 else { return nil }
+        return readUInt32BE(payload, at: 0)
+    }
+
+    static func encodeAppsList(requestID: UInt32, apps: [MacAppInfo]) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        let encoded = (try? JSONEncoder().encode(apps)) ?? Data("[]".utf8)
+        data.append(encoded)
+        return encodePacket(type: .appsList, payload: data)
+    }
+
+    static func decodeAppsList(_ payload: Data) -> (requestID: UInt32, apps: [MacAppInfo])? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        guard let apps = try? JSONDecoder().decode([MacAppInfo].self, from: Data(payload[(s + 4)..<payload.endIndex])) else {
+            return nil
+        }
+        return (requestID, apps)
+    }
+
+    static func encodeAppAction(requestID: UInt32, action: AppActionKind, pid: Int32) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(action.rawValue)
+        appendUInt32BE(UInt32(bitPattern: pid), to: &data)
+        return encodePacket(type: .appAction, payload: data)
+    }
+
+    static func decodeAppAction(_ payload: Data) -> (requestID: UInt32, action: AppActionKind, pid: Int32)? {
+        guard payload.count == 9,
+              let action = AppActionKind(rawValue: payload[payload.startIndex + 4]) else {
+            return nil
+        }
+        let requestID = readUInt32BE(payload, at: 0)
+        let pid = Int32(bitPattern: readUInt32BE(payload, at: 5))
+        return (requestID, action, pid)
+    }
+
+    static func encodeLaunchApp(requestID: UInt32, bundleID: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(Data(bundleID.prefix(256).utf8))
+        return encodePacket(type: .launchApp, payload: data)
+    }
+
+    static func decodeLaunchApp(_ payload: Data) -> (requestID: UInt32, bundleID: String)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let bundleID = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return (requestID, bundleID)
+    }
+
+    static func encodeAppIconRequest(requestID: UInt32, bundleID: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(Data(bundleID.prefix(256).utf8))
+        return encodePacket(type: .appIconRequest, payload: data)
+    }
+
+    static func decodeAppIconRequest(_ payload: Data) -> (requestID: UInt32, bundleID: String)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let bundleID = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return (requestID, bundleID)
+    }
+
+    static func encodeAppIconResult(requestID: UInt32, pngData: Data?) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        if let pngData, !pngData.isEmpty, pngData.count <= 256 * 1024 {
+            data.append(pngData)
+        }
+        return encodePacket(type: .appIconResult, payload: data)
+    }
+
+    static func decodeAppIconResult(_ payload: Data) -> (requestID: UInt32, pngData: Data?)? {
+        guard payload.count >= 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let bytes = payload.count > 4 ? Data(payload[(s + 4)..<payload.endIndex]) : nil
+        return (requestID, bytes)
+    }
+
+    static func encodeAppActionResult(requestID: UInt32, ok: Bool, message: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(ok ? 1 : 0)
+        data.append(Data(message.utf8))
+        return encodePacket(type: .appActionResult, payload: data)
+    }
+
+    static func decodeAppActionResult(_ payload: Data) -> (requestID: UInt32, ok: Bool, message: String)? {
+        guard payload.count >= 5 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let ok = payload[payload.startIndex + 4] != 0
+        let s = payload.startIndex
+        let msg = String(decoding: payload[(s + 5)..<payload.endIndex], as: UTF8.self)
+        return (requestID, ok, msg)
+    }
+
+    static func encodeSystemStatsRequest(requestID: UInt32) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        return encodePacket(type: .systemStatsRequest, payload: data)
+    }
+
+    static func decodeSystemStatsRequest(_ payload: Data) -> UInt32? {
+        guard payload.count == 4 else { return nil }
+        return readUInt32BE(payload, at: 0)
+    }
+
+    static func encodeSystemStats(requestID: UInt32, stats: SystemStatsPayload) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        if let encoded = try? JSONEncoder().encode(stats) {
+            data.append(encoded)
+        }
+        return encodePacket(type: .systemStats, payload: data)
+    }
+
+    static func decodeSystemStats(_ payload: Data) -> (requestID: UInt32, stats: SystemStatsPayload)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        guard let stats = try? JSONDecoder().decode(SystemStatsPayload.self, from: Data(payload[(s + 4)..<payload.endIndex])) else {
+            return nil
+        }
+        return (requestID, stats)
+    }
+
+    static func encodeTerminalOpen(cols: UInt16, rows: UInt16) -> Data {
+        var data = Data()
+        appendUInt16BE(cols, to: &data)
+        appendUInt16BE(rows, to: &data)
+        return encodePacket(type: .terminalOpen, payload: data)
+    }
+
+    static func decodeTerminalSize(_ payload: Data) -> (cols: UInt16, rows: UInt16)? {
+        guard payload.count == 4 else { return nil }
+        let cols = min(max(readUInt16BE(payload, at: 0), 20), 400)
+        let rows = min(max(readUInt16BE(payload, at: 2), 5), 200)
+        return (cols, rows)
+    }
+
+    static func encodeTerminalResize(cols: UInt16, rows: UInt16) -> Data {
+        var data = Data()
+        appendUInt16BE(cols, to: &data)
+        appendUInt16BE(rows, to: &data)
+        return encodePacket(type: .terminalResize, payload: data)
+    }
+
+    static func encodeTerminalInput(_ bytes: Data) -> Data {
+        encodePacket(type: .terminalInput, payload: Data(bytes.prefix(16 * 1024)))
+    }
+
+    static func encodeTerminalOutput(_ bytes: Data) -> Data {
+        encodePacket(type: .terminalOutput, payload: bytes)
+    }
+
+    static func encodeTerminalClose() -> Data {
+        encodePacket(type: .terminalClose, payload: Data())
+    }
+
+    static func encodeTerminalClosed(exitCode: Int32, message: String) -> Data {
+        var data = Data()
+        appendUInt32BE(UInt32(bitPattern: exitCode), to: &data)
+        data.append(Data(message.utf8))
+        return encodePacket(type: .terminalClosed, payload: data)
+    }
+
+    static func decodeTerminalClosed(_ payload: Data) -> (exitCode: Int32, message: String)? {
+        guard payload.count >= 4 else { return nil }
+        let code = Int32(bitPattern: readUInt32BE(payload, at: 0))
+        let s = payload.startIndex
+        let msg = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return (code, msg)
     }
 
     // MARK: - Primitive Binary Helpers

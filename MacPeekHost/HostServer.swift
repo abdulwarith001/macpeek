@@ -75,6 +75,7 @@ final class HostServer {
     @ObservationIgnored private var pinRotationTask: Task<Void, Never>?
     @ObservationIgnored private var lockStateTask: Task<Void, Never>?
     @ObservationIgnored private var cursorSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var clipboardPollTask: Task<Void, Never>?
     @ObservationIgnored private var lastClientPointerMoveAt: CFAbsoluteTime = 0
     @ObservationIgnored private var isProcessingUnlock = false
     @ObservationIgnored private var mutedOutputDeviceID: AudioDeviceID?
@@ -109,6 +110,7 @@ final class HostServer {
         } else {
             allowRemoteTerminal = true
         }
+        startGlobalClipboardWatcher()
         if keepMacAwake {
             updateSleepAssertion(enabled: true)
         }
@@ -884,6 +886,50 @@ final class HostServer {
 
         case .setHostCursorHidden:
             handleSetHostCursorHidden(payload: payload, streamer: streamer, on: connection)
+
+        case .clipboardHistoryRequest:
+            guard let requestID = StreamCodec.decodeClipboardHistoryRequest(payload) else { return }
+            let snapshot = SystemTools.pollAndSnapshotClipboard()
+            Self.send(StreamCodec.encodeClipboardHistory(requestID: requestID, history: snapshot), on: connection)
+
+        case .clearClipboardHistory:
+            SystemTools.clearClipboardHistory()
+
+        case .deleteClipboardItem:
+            if let id = StreamCodec.decodeDeleteClipboardItem(payload) {
+                SystemTools.deleteClipboardItem(id: id)
+            }
+
+        case .clipboardImageRequest:
+            if let req = StreamCodec.decodeClipboardImageRequest(payload) {
+                Task.detached(priority: .userInitiated) {
+                    let data = SystemTools.clipboardImageData(id: req.id)
+                    Self.send(StreamCodec.encodeClipboardImageResult(requestID: req.requestID, jpegData: data), on: connection)
+                }
+            }
+
+        case .macControlsRequest:
+            guard let requestID = StreamCodec.decodeMacControlsRequest(payload) else { return }
+            let state = SystemTools.getMacControlsState()
+            Self.send(StreamCodec.encodeMacControlsState(requestID: requestID, state: state), on: connection)
+
+        case .setMacVolume:
+            guard let req = StreamCodec.decodeSetMacVolume(payload) else { return }
+            _ = SystemTools.setMacControls(volume: req.volume, isMuted: req.isMuted)
+
+        case .macMediaKey:
+            guard let key = StreamCodec.decodeMacMediaKey(payload) else { return }
+            SystemTools.sendMediaKey(key)
+
+        case .macSystemAction:
+            guard let action = StreamCodec.decodeMacSystemAction(payload) else { return }
+            SystemTools.performSystemAction(action)
+
+        case .storageBreakdownRequest:
+            handleStorageBreakdownRequest(payload: payload, on: connection)
+
+        case .moveItemToTrash:
+            handleMoveItemToTrash(payload: payload, on: connection)
 
         case .searchFiles:
             handleSearchFiles(payload: payload, on: connection)
@@ -1682,10 +1728,39 @@ final class HostServer {
         )
     }
 
+    private func startGlobalClipboardWatcher() {
+        clipboardPollTask?.cancel()
+        clipboardPollTask = Task { @MainActor in
+            while !Task.isCancelled {
+                _ = SystemTools.pollAndSnapshotClipboard()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
     private func handleSystemStatsRequest(payload: Data, on connection: NWConnection) {
         guard let requestID = StreamCodec.decodeSystemStatsRequest(payload) else { return }
         let stats = SystemTools.collectSystemStats()
         Self.send(StreamCodec.encodeSystemStats(requestID: requestID, stats: stats), on: connection)
+    }
+
+    private func handleStorageBreakdownRequest(payload: Data, on connection: NWConnection) {
+        guard let requestID = StreamCodec.decodeStorageBreakdownRequest(payload) else { return }
+        Task.detached(priority: .utility) {
+            let breakdown = await SystemTools.scanStorageBreakdown()
+            Self.send(StreamCodec.encodeStorageBreakdown(requestID: requestID, payload: breakdown), on: connection)
+        }
+    }
+
+    private func handleMoveItemToTrash(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeMoveItemToTrash(payload) else { return }
+        Task.detached(priority: .userInitiated) {
+            let result = SystemTools.moveItemToTrash(rawPath: req.path)
+            Self.send(
+                StreamCodec.encodeTrashItemResult(requestID: req.requestID, ok: result.ok, message: result.message),
+                on: connection
+            )
+        }
     }
 
     private func handleTerminalOpen(payload: Data, on connection: NWConnection) {

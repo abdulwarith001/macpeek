@@ -38,6 +38,11 @@ final class StreamClient {
     @ObservationIgnored private var pendingAppsRequests: [UInt32: CheckedContinuation<[StreamCodec.MacAppInfo], Error>] = [:]
     @ObservationIgnored private var pendingAppActionResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
     @ObservationIgnored private var pendingSystemStatsRequests: [UInt32: CheckedContinuation<StreamCodec.SystemStatsPayload, Error>] = [:]
+    @ObservationIgnored private var pendingClipboardRequests: [UInt32: CheckedContinuation<StreamCodec.ClipboardHistoryPayload, Error>] = [:]
+    @ObservationIgnored private var pendingClipboardImageRequests: [UInt32: CheckedContinuation<Data?, Never>] = [:]
+    @ObservationIgnored private var pendingControlsRequests: [UInt32: CheckedContinuation<StreamCodec.MacControlsState, Error>] = [:]
+    @ObservationIgnored private var pendingStorageRequests: [UInt32: CheckedContinuation<StreamCodec.StorageBreakdownPayload, Error>] = [:]
+    @ObservationIgnored private var pendingTrashResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
     @ObservationIgnored private var pendingFileResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
     @ObservationIgnored private var earlyFileResults: [UInt32: (ok: Bool, message: String)] = [:]
     @ObservationIgnored private var activeTransferIDs: Set<UInt32> = []
@@ -303,6 +308,43 @@ final class StreamClient {
                             }
                         }
 
+                    case .clipboardHistory:
+                        if let (requestID, history) = StreamCodec.decodeClipboardHistory(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingClipboardRequests.removeValue(forKey: requestID)?.resume(returning: history)
+                            }
+                        }
+
+                    case .clipboardImageResult:
+                        if let result = StreamCodec.decodeClipboardImageResult(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingClipboardImageRequests.removeValue(forKey: result.requestID)?.resume(returning: result.jpegData)
+                            }
+                        }
+
+                    case .macControlsState:
+                        if let (requestID, state) = StreamCodec.decodeMacControlsState(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingControlsRequests.removeValue(forKey: requestID)?.resume(returning: state)
+                            }
+                        }
+
+                    case .storageBreakdown:
+                        if let (requestID, breakdown) = StreamCodec.decodeStorageBreakdown(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingStorageRequests.removeValue(forKey: requestID)?.resume(returning: breakdown)
+                            }
+                        }
+
+                    case .trashItemResult:
+                        if let result = StreamCodec.decodeTrashItemResult(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingTrashResults.removeValue(forKey: result.requestID)?.resume(
+                                    returning: (result.ok, result.message)
+                                )
+                            }
+                        }
+
                     case .terminalOutput:
                         await MainActor.run { [weak self] in
                             self?.onTerminalOutput?(payload)
@@ -498,6 +540,31 @@ final class StreamClient {
         let statsPending = pendingSystemStatsRequests
         pendingSystemStatsRequests.removeAll()
         for continuation in statsPending.values {
+            continuation.resume(throwing: error)
+        }
+        let clipPending = pendingClipboardRequests
+        pendingClipboardRequests.removeAll()
+        for continuation in clipPending.values {
+            continuation.resume(throwing: error)
+        }
+        let clipImgPending = pendingClipboardImageRequests
+        pendingClipboardImageRequests.removeAll()
+        for continuation in clipImgPending.values {
+            continuation.resume(returning: nil)
+        }
+        let controlsPending = pendingControlsRequests
+        pendingControlsRequests.removeAll()
+        for continuation in controlsPending.values {
+            continuation.resume(throwing: error)
+        }
+        let storagePending = pendingStorageRequests
+        pendingStorageRequests.removeAll()
+        for continuation in storagePending.values {
+            continuation.resume(throwing: error)
+        }
+        let trashPending = pendingTrashResults
+        pendingTrashResults.removeAll()
+        for continuation in trashPending.values {
             continuation.resume(throwing: error)
         }
         onTerminalClosed?(-1, "Disconnected from Mac.")
@@ -923,6 +990,117 @@ final class StreamClient {
                 try? await Task.sleep(for: .seconds(5))
                 self?.pendingSystemStatsRequests.removeValue(forKey: requestID)?.resume(
                     throwing: StreamError.connectionFailed("Timed out reading system stats.")
+                )
+            }
+        }
+    }
+
+    func fetchClipboardHistory() async throws -> StreamCodec.ClipboardHistoryPayload {
+        guard let conn = connection, case .connected = state else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingClipboardRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeClipboardHistoryRequest(requestID: requestID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.pendingClipboardRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out reading Mac clipboard.")
+                )
+            }
+        }
+    }
+
+    func clearMacClipboardHistory() {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeClearClipboardHistory(), on: conn)
+    }
+
+    func deleteMacClipboardItem(id: String) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeDeleteClipboardItem(id: id), on: conn)
+    }
+
+    func fetchClipboardImage(id: String) async -> Data? {
+        guard let conn = connection, case .connected = state else { return nil }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return await withCheckedContinuation { continuation in
+            pendingClipboardImageRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeClipboardImageRequest(requestID: requestID, id: id), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                self?.pendingClipboardImageRequests.removeValue(forKey: requestID)?.resume(returning: nil)
+            }
+        }
+    }
+
+    func fetchMacControlsState() async throws -> StreamCodec.MacControlsState {
+        guard let conn = connection, case .connected = state else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingControlsRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeMacControlsRequest(requestID: requestID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.pendingControlsRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out reading Mac controls.")
+                )
+            }
+        }
+    }
+
+    func setMacVolume(volume: Float, isMuted: Bool) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeSetMacVolume(volume: volume, isMuted: isMuted), on: conn)
+    }
+
+    func sendMacMediaKey(_ key: StreamCodec.MacMediaKey) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeMacMediaKey(key), on: conn)
+    }
+
+    func sendMacSystemAction(_ action: StreamCodec.MacSystemAction) {
+        guard let conn = connection else { return }
+        Self.send(StreamCodec.encodeMacSystemAction(action), on: conn)
+    }
+
+    func fetchStorageBreakdown() async throws -> StreamCodec.StorageBreakdownPayload {
+        guard let conn = connection, case .connected = state else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingStorageRequests[requestID] = continuation
+            Self.send(StreamCodec.encodeStorageBreakdownRequest(requestID: requestID), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                self?.pendingStorageRequests.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out scanning Mac storage.")
+                )
+            }
+        }
+    }
+
+    func moveItemToTrash(path: String) async throws -> (ok: Bool, message: String) {
+        guard let conn = connection, case .connected = state else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingTrashResults[requestID] = continuation
+            Self.send(StreamCodec.encodeMoveItemToTrash(requestID: requestID, path: path), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                self?.pendingTrashResults.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out moving item to Trash.")
                 )
             }
         }

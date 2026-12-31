@@ -930,12 +930,16 @@ struct MacSystemMonitorView: View {
                         let diskFrac = stats.diskTotalBytes > 0
                             ? Double(diskUsed) / Double(stats.diskTotalBytes)
                             : 0
-                        statRow(
-                            title: "Storage",
-                            value: "\(formatGB(stats.diskFreeBytes)) free",
-                            fraction: diskFrac,
-                            tint: diskFrac > 0.9 ? .red : .teal
-                        )
+                        NavigationLink {
+                            MacStorageView(streamClient: streamClient, isConnected: isConnected)
+                        } label: {
+                            statRow(
+                                title: "Storage",
+                                value: "\(formatGB(stats.diskFreeBytes)) free",
+                                fraction: diskFrac,
+                                tint: diskFrac > 0.9 ? .red : .teal
+                            )
+                        }
 
                         if let battery = stats.batteryPercent {
                             HStack {
@@ -1186,6 +1190,1167 @@ struct KeepMacAwakeView: View {
             } else {
                 selectedMinutes = 0
             }
+        }
+    }
+}
+
+// MARK: - 24-Hour Clipboard Vault (Text, Links & Images)
+
+struct MacClipboardView: View {
+    let streamClient: StreamClient
+    let isConnected: Bool
+
+    private enum Filter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case text = "Text"
+        case links = "Links"
+        case images = "Images"
+        var id: String { rawValue }
+    }
+
+    @State private var items: [StreamCodec.ClipboardHistoryItem] = []
+    @State private var selectedFilter: Filter = .all
+    @State private var searchText = ""
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var copiedItemID: String?
+    @State private var expandedItemIDs: Set<String> = []
+    @State private var confirmClearAll = false
+    @State private var detailItem: StreamCodec.ClipboardHistoryItem?
+    @State private var imageCache: [String: UIImage] = [:]
+    @State private var loadingImageIDs: Set<String> = []
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var filteredItems: [StreamCodec.ClipboardHistoryItem] {
+        items.filter { item in
+            let matchesKind: Bool
+            switch selectedFilter {
+            case .all: matchesKind = true
+            case .text: matchesKind = (item.kind == .text)
+            case .links: matchesKind = (item.kind == .link)
+            case .images: matchesKind = (item.kind == .image)
+            }
+            guard matchesKind else { return false }
+            guard !trimmedQuery.isEmpty else { return true }
+            if item.kind == .image {
+                return "image".contains(trimmedQuery)
+            }
+            return (item.text ?? "").lowercased().contains(trimmedQuery)
+        }
+    }
+
+    private func count(for filter: Filter) -> Int {
+        switch filter {
+        case .all: return items.count
+        case .text: return items.filter { $0.kind == .text }.count
+        case .links: return items.filter { $0.kind == .link }.count
+        case .images: return items.filter { $0.kind == .image }.count
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.06).ignoresSafeArea()
+
+            ScrollView {
+                VStack(spacing: 14) {
+                    filterStrip
+
+                    if let errorMessage {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.9))
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 16)
+                    }
+
+                    if isLoading && items.isEmpty {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .tint(.white)
+                            Text("Loading clipboard…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 56)
+                    } else if filteredItems.isEmpty {
+                        ContentUnavailableView(
+                            trimmedQuery.isEmpty
+                                ? (selectedFilter == .all ? "Nothing Copied Yet" : "No \(selectedFilter.rawValue) Yet")
+                                : "No Matches",
+                            systemImage: selectedFilter == .images ? "photo" : (selectedFilter == .links ? "link" : "doc.on.clipboard"),
+                            description: Text(
+                                trimmedQuery.isEmpty
+                                    ? "Copy text, links, or images on your Mac and they'll stay here for 24 hours."
+                                    : "Try a different search or filter."
+                            )
+                        )
+                        .padding(.top, 40)
+                    } else {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredItems) { item in
+                                clipboardCard(for: item)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+
+                    Text("Auto-clears after 24 hours • Stored locally on your Mac")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
+                }
+                .padding(.top, 8)
+            }
+            .refreshable {
+                await refresh()
+            }
+        }
+        .navigationTitle("Clipboard")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search clipboard…")
+        .autocorrectionDisabled()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        Task { await refresh() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    if !items.isEmpty {
+                        Button(role: .destructive) {
+                            confirmClearAll = true
+                        } label: {
+                            Label("Clear All History", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("Clipboard options")
+            }
+        }
+        .alert("Clear all clipboard history?", isPresented: $confirmClearAll) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear All", role: .destructive) {
+                streamClient.clearMacClipboardHistory()
+                withAnimation(.snappy(duration: 0.2)) {
+                    items.removeAll()
+                    imageCache.removeAll()
+                }
+            }
+        } message: {
+            Text("This removes all saved items from the last 24 hours on your Mac.")
+        }
+        .sheet(item: $detailItem) { item in
+            ClipboardItemDetailSheet(
+                item: item,
+                image: imageCache[item.id],
+                onLoadImage: {
+                    await loadImageIfNeeded(id: item.id)
+                    return imageCache[item.id]
+                },
+                onCopy: { copyItem(item) },
+                onDelete: {
+                    deleteItem(item)
+                    detailItem = nil
+                }
+            )
+        }
+        .task {
+            await refresh()
+        }
+    }
+
+    private var filterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Filter.allCases) { filter in
+                    let isSelected = (selectedFilter == filter)
+                    let itemCount = count(for: filter)
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            selectedFilter = filter
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(filter.rawValue)
+                                .font(.caption.weight(.semibold))
+                            if itemCount > 0 {
+                                Text("\(itemCount)")
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(isSelected ? Color.black.opacity(0.65) : .secondary)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .foregroundStyle(isSelected ? .black : .white.opacity(0.88))
+                        .background(
+                            isSelected ? Color.white : Color.white.opacity(0.09),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func isLongText(_ item: StreamCodec.ClipboardHistoryItem) -> Bool {
+        guard item.kind == .text, let text = item.text else { return false }
+        return text.count > 95 || text.components(separatedBy: "\n").count > 2
+    }
+
+    private func clipboardCard(for item: StreamCodec.ClipboardHistoryItem) -> some View {
+        let isCopied = (copiedItemID == item.id)
+        let isExpanded = expandedItemIDs.contains(item.id)
+        let accent = accentColor(for: item.kind)
+        let canExpand = isLongText(item)
+
+        return VStack(alignment: .leading, spacing: 7) {
+            // Tappable copy region
+            Button {
+                copyItem(item)
+            } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    // Compact meta row
+                    HStack(spacing: 7) {
+                        Label(badgeTitle(for: item.kind), systemImage: badgeIcon(for: item.kind))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(0.14), in: Capsule())
+
+                        Text(shortRelativeTime(from: item.timestampUnix))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+
+                        Spacer()
+
+                        if isCopied {
+                            Label("Copied", systemImage: "checkmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        } else {
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.4))
+                        }
+                    }
+
+                    // Compact content body
+                    if item.kind == .image {
+                        HStack(spacing: 10) {
+                            Group {
+                                if let img = imageCache[item.id] {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    ZStack {
+                                        Color.white.opacity(0.06)
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(.white.opacity(0.7))
+                                    }
+                                    .task(id: item.id) {
+                                        await loadImageIfNeeded(id: item.id)
+                                    }
+                                }
+                            }
+                            .frame(width: 68, height: 68)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Copied Image")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                if let w = item.imageWidth, let h = item.imageHeight {
+                                    Text("\(w) × \(h)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                        }
+                    } else if item.kind == .link, let raw = item.text {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let host = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.host {
+                                Text(host)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            Text(raw)
+                                .font(.caption2)
+                                .foregroundStyle(.cyan.opacity(0.9))
+                                .lineLimit(1)
+                                .multilineTextAlignment(.leading)
+                        }
+                    } else {
+                        Text(item.text ?? "")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(isExpanded ? nil : 2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if canExpand {
+                HStack {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            if isExpanded {
+                                expandedItemIDs.remove(item.id)
+                            } else {
+                                expandedItemIDs.insert(item.id)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(isExpanded ? "Show less" : "Show more")
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button("View all") {
+                        detailItem = item
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(isCopied ? Color.green.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 1)
+        )
+        .contextMenu {
+            Button {
+                copyItem(item)
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+            }
+            Button {
+                detailItem = item
+            } label: {
+                Label("View Full", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+            Divider()
+            Button(role: .destructive) {
+                deleteItem(item)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private func accentColor(for kind: StreamCodec.ClipboardItemKind) -> Color {
+        switch kind {
+        case .text: return .blue
+        case .link: return .cyan
+        case .image: return .purple
+        }
+    }
+
+    private func badgeTitle(for kind: StreamCodec.ClipboardItemKind) -> String {
+        switch kind {
+        case .text: return "Text"
+        case .link: return "Link"
+        case .image: return "Image"
+        }
+    }
+
+    private func badgeIcon(for kind: StreamCodec.ClipboardItemKind) -> String {
+        switch kind {
+        case .text: return "doc.text"
+        case .link: return "link"
+        case .image: return "photo"
+        }
+    }
+
+    private func shortRelativeTime(from timestampUnix: UInt64) -> String {
+        let elapsed = max(0, Int(Date().timeIntervalSince1970 - TimeInterval(timestampUnix)))
+        if elapsed < 60 { return "Just now" }
+        let mins = elapsed / 60
+        if mins < 60 { return "\(mins)m ago" }
+        let hours = mins / 60
+        return "\(hours)h ago"
+    }
+
+    private func copyItem(_ item: StreamCodec.ClipboardHistoryItem) {
+        if item.kind == .image {
+            if let img = imageCache[item.id] {
+                UIPasteboard.general.image = img
+                markCopied(item.id)
+            } else {
+                Task {
+                    await loadImageIfNeeded(id: item.id)
+                    if let img = imageCache[item.id] {
+                        UIPasteboard.general.image = img
+                        markCopied(item.id)
+                    }
+                }
+            }
+        } else if let text = item.text {
+            UIPasteboard.general.string = text
+            markCopied(item.id)
+        }
+    }
+
+    private func markCopied(_ id: String) {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation(.snappy(duration: 0.18)) {
+            copiedItemID = id
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    if copiedItemID == id {
+                        copiedItemID = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func deleteItem(_ item: StreamCodec.ClipboardHistoryItem) {
+        streamClient.deleteMacClipboardItem(id: item.id)
+        withAnimation(.snappy(duration: 0.2)) {
+            items.removeAll { $0.id == item.id }
+        }
+        imageCache.removeValue(forKey: item.id)
+    }
+
+    private func loadImageIfNeeded(id: String) async {
+        guard imageCache[id] == nil, !loadingImageIDs.contains(id) else { return }
+        loadingImageIDs.insert(id)
+        defer { loadingImageIDs.remove(id) }
+        if let data = await streamClient.fetchClipboardImage(id: id),
+           let image = UIImage(data: data) {
+            imageCache[id] = image
+        }
+    }
+
+    private func refresh() async {
+        guard isConnected else { return }
+        isLoading = true
+        errorMessage = nil
+        do {
+            let payload = try await streamClient.fetchClipboardHistory()
+            items = payload.items
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
+private struct ClipboardItemDetailSheet: View {
+    let item: StreamCodec.ClipboardHistoryItem
+    let image: UIImage?
+    let onLoadImage: () async -> UIImage?
+    let onCopy: () -> Void
+    let onDelete: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var loadedImage: UIImage?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if item.kind == .image {
+                        if let img = loadedImage ?? image {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        } else {
+                            ProgressView()
+                                .frame(maxWidth: .infinity, minHeight: 200)
+                                .task {
+                                    loadedImage = await onLoadImage()
+                                }
+                        }
+                    } else {
+                        Text(item.text ?? "")
+                            .font(.body)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(white: 0.06))
+            .navigationTitle(item.kind == .image ? "Image" : (item.kind == .link ? "Link" : "Clipboard Text"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    Button {
+                        onCopy()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Customizable Quick Mac Controls (Overlay Grid + Settings Customizer)
+
+enum MacQuickControlTile: String, CaseIterable, Identifiable, Sendable {
+    // Media & Power
+    case volume
+    case mute
+    case previous
+    case playPause
+    case next
+    case sleepDisplay
+    case lockScreen
+    case keepAwake
+    // Files & Tools
+    case upload
+    case download
+    case screenshot
+    case apps
+    case terminal
+    case clipboard
+    case system
+    case storage
+    // Display & Toggles
+    case touchMode
+    case macAudio
+    case keyBar
+    case fitScreen
+    case hideTopBar
+    case orientation
+    case quality
+    case cursor
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .volume: return "Volume Slider"
+        case .mute: return "Mute"
+        case .previous: return "Previous"
+        case .playPause: return "Play / Pause"
+        case .next: return "Next"
+        case .sleepDisplay: return "Sleep Screen"
+        case .lockScreen: return "Lock Mac"
+        case .keepAwake: return "Keep Awake"
+        case .upload: return "Upload"
+        case .download: return "Download"
+        case .screenshot: return "Screenshot"
+        case .apps: return "Apps"
+        case .terminal: return "Terminal"
+        case .clipboard: return "Clipboard"
+        case .system: return "System"
+        case .storage: return "Storage"
+        case .touchMode: return "Touch Mode"
+        case .macAudio: return "Mac Audio"
+        case .keyBar: return "Key Bar"
+        case .fitScreen: return "Fit Screen"
+        case .hideTopBar: return "Hide Bar"
+        case .orientation: return "Orientation"
+        case .quality: return "Quality"
+        case .cursor: return "Cursor"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .volume: return "speaker.wave.2.fill"
+        case .mute: return "speaker.slash.fill"
+        case .previous: return "backward.fill"
+        case .playPause: return "playpause.fill"
+        case .next: return "forward.fill"
+        case .sleepDisplay: return "moon.zzz.fill"
+        case .lockScreen: return "lock.fill"
+        case .keepAwake: return "cup.and.saucer.fill"
+        case .upload: return "arrow.up.doc.fill"
+        case .download: return "arrow.down.doc.fill"
+        case .screenshot: return "camera.viewfinder"
+        case .apps: return "square.grid.2x2.fill"
+        case .terminal: return "terminal.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
+        case .system: return "gauge.with.dots.needle.33percent"
+        case .storage: return "internaldrive.fill"
+        case .touchMode: return "hand.point.up.left.fill"
+        case .macAudio: return "headphones"
+        case .keyBar: return "command"
+        case .fitScreen: return "arrow.up.left.and.arrow.down.right"
+        case .hideTopBar: return "chevron.up.circle.fill"
+        case .orientation: return "rotate.right.fill"
+        case .quality: return "speedometer"
+        case .cursor: return "cursorarrow"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .volume, .mute: return .blue
+        case .previous, .playPause, .next: return .indigo
+        case .sleepDisplay: return .purple
+        case .lockScreen: return .red
+        case .keepAwake: return .orange
+        case .upload: return .blue
+        case .download: return .green
+        case .screenshot: return .pink
+        case .apps: return .teal
+        case .terminal: return .green
+        case .clipboard: return .cyan
+        case .system: return .orange
+        case .storage: return .teal
+        case .touchMode: return .purple
+        case .macAudio: return .indigo
+        case .keyBar: return .gray
+        case .fitScreen: return .cyan
+        case .hideTopBar: return .gray
+        case .orientation: return .cyan
+        case .quality: return .orange
+        case .cursor: return .yellow
+        }
+    }
+
+    static let defaultsStorageKey = "com.macpeek.controls.layout.v1"
+
+    static let defaultEnabled: [MacQuickControlTile] = [
+        .volume, .mute, .previous, .playPause, .next, .sleepDisplay, .lockScreen, .keepAwake, .screenshot
+    ]
+
+    static func decode(from raw: String) -> [MacQuickControlTile] {
+        guard !raw.isEmpty else { return defaultEnabled }
+        let parsed = raw
+            .split(separator: ",")
+            .compactMap { MacQuickControlTile(rawValue: String($0)) }
+        var seen: Set<MacQuickControlTile> = []
+        let deduped = parsed.filter { seen.insert($0).inserted }
+        return deduped.isEmpty ? defaultEnabled : deduped
+    }
+
+    static func encode(_ tiles: [MacQuickControlTile]) -> String {
+        tiles.map(\.rawValue).joined(separator: ",")
+    }
+}
+
+struct MacControlsView: View {
+    @AppStorage(MacQuickControlTile.defaultsStorageKey) private var layoutRaw = MacQuickControlTile.encode(MacQuickControlTile.defaultEnabled)
+    @State private var enabledTiles: [MacQuickControlTile] = []
+
+    private var availableTiles: [MacQuickControlTile] {
+        MacQuickControlTile.allCases.filter { !enabledTiles.contains($0) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(enabledTiles) { tile in
+                    HStack(spacing: 12) {
+                        Image(systemName: tile.systemImage)
+                            .foregroundStyle(tile.tint)
+                            .frame(width: 24)
+                        Text(tile.label)
+                        Spacer()
+                        Button {
+                            remove(tile)
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .foregroundStyle(.red.opacity(0.85))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(tile.label)")
+                    }
+                }
+                .onMove { from, to in
+                    enabledTiles.move(fromOffsets: from, toOffset: to)
+                    save()
+                }
+            } header: {
+                Text("Shown in Overlay")
+            } footer: {
+                Text("Tap the controls icon in the top bar while viewing your Mac to float this grid right over the display.")
+            }
+
+            if !availableTiles.isEmpty {
+                Section("Add More Controls & Shortcuts") {
+                    ForEach(availableTiles) { tile in
+                        Button {
+                            enabledTiles.append(tile)
+                            save()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: tile.systemImage)
+                                    .foregroundStyle(tile.tint)
+                                    .frame(width: 24)
+                                Text(tile.label)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "plus.circle.fill")
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Section {
+                Button("Reset to Default Layout") {
+                    enabledTiles = MacQuickControlTile.defaultEnabled
+                    save()
+                }
+            }
+        }
+        .navigationTitle("Quick Controls")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                EditButton()
+            }
+        }
+        .onAppear {
+            enabledTiles = MacQuickControlTile.decode(from: layoutRaw)
+        }
+    }
+
+    private func remove(_ tile: MacQuickControlTile) {
+        guard enabledTiles.count > 1 else { return }
+        enabledTiles.removeAll { $0 == tile }
+        save()
+    }
+
+    private func save() {
+        layoutRaw = MacQuickControlTile.encode(enabledTiles)
+    }
+}
+
+struct MacQuickControlsOverlay: View {
+    let streamClient: StreamClient
+    let touchModeActive: Bool
+    let macAudioActive: Bool
+    let keyBarActive: Bool
+    let onDismiss: () -> Void
+    let onCustomize: () -> Void
+    let onAction: (MacQuickControlTile) -> Void
+
+    @AppStorage(MacQuickControlTile.defaultsStorageKey) private var layoutRaw = MacQuickControlTile.encode(MacQuickControlTile.defaultEnabled)
+    @State private var volume: Double = 0.5
+    @State private var isMuted = false
+    @State private var supportsVolume = true
+    @State private var confirmLock = false
+    @State private var lastVolumeSendAt: CFAbsoluteTime = 0
+
+    private var tiles: [MacQuickControlTile] {
+        MacQuickControlTile.decode(from: layoutRaw)
+    }
+
+    private var buttonTiles: [MacQuickControlTile] {
+        tiles.filter { $0 != .volume }
+    }
+
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
+                .onTapGesture { onDismiss() }
+
+            VStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    Text("Quick Controls")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button {
+                        onDismiss()
+                        onCustomize()
+                    } label: {
+                        Text("Edit")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Customize quick controls")
+
+                    Button {
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .accessibilityLabel("Close controls")
+                }
+
+                if tiles.contains(.volume) && supportsVolume {
+                    HStack(spacing: 10) {
+                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(isMuted ? .red : .white)
+                            .frame(width: 22)
+                        Slider(
+                            value: $volume,
+                            in: 0...1,
+                            onEditingChanged: { editing in
+                                if !editing {
+                                    streamClient.setMacVolume(volume: Float(volume), isMuted: isMuted)
+                                }
+                            }
+                        )
+                        .tint(.white)
+                        .onChange(of: volume) { _, newValue in
+                            let now = CFAbsoluteTimeGetCurrent()
+                            if now - lastVolumeSendAt >= 0.08 {
+                                lastVolumeSendAt = now
+                                streamClient.setMacVolume(volume: Float(newValue), isMuted: isMuted)
+                            }
+                        }
+                        Text("\(Int((volume * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                if !buttonTiles.isEmpty {
+                    ScrollView(showsIndicators: false) {
+                        LazyVGrid(columns: gridColumns, spacing: 10) {
+                            ForEach(buttonTiles) { tile in
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    handle(tile)
+                                } label: {
+                                    VStack(spacing: 7) {
+                                        Image(systemName: icon(for: tile))
+                                            .font(.title3.weight(.semibold))
+                                            .foregroundStyle(isActive(tile) ? .white : tile.tint)
+                                        Text(label(for: tile))
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.white.opacity(0.92))
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 68)
+                                    .background(
+                                        isActive(tile) ? tile.tint.opacity(0.45) : Color.white.opacity(0.1),
+                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(isActive(tile) ? 0.35 : 0.12), lineWidth: 0.75)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 310)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 336)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+            .padding(.horizontal, 20)
+            .environment(\.colorScheme, .dark)
+        }
+        .alert("Lock your Mac screen?", isPresented: $confirmLock) {
+            Button("Cancel", role: .cancel) {}
+            Button("Lock Screen", role: .destructive) {
+                streamClient.sendMacSystemAction(.lockScreen)
+                onDismiss()
+            }
+        } message: {
+            Text("If you have Face ID Unlock saved, you can unlock it right from MacPeek anytime.")
+        }
+        .task {
+            if let state = try? await streamClient.fetchMacControlsState() {
+                volume = Double(state.volume)
+                isMuted = state.isMuted
+                supportsVolume = state.supportsVolume
+            }
+        }
+    }
+
+    private func isActive(_ tile: MacQuickControlTile) -> Bool {
+        switch tile {
+        case .mute: return isMuted
+        case .keepAwake: return streamClient.keepAwakeActive
+        case .touchMode: return touchModeActive
+        case .macAudio: return macAudioActive
+        case .keyBar: return keyBarActive
+        default: return false
+        }
+    }
+
+    private func icon(for tile: MacQuickControlTile) -> String {
+        if tile == .mute {
+            return isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        }
+        return tile.systemImage
+    }
+
+    private func label(for tile: MacQuickControlTile) -> String {
+        if tile == .mute { return isMuted ? "Muted" : "Mute" }
+        if tile == .keepAwake { return streamClient.keepAwakeActive ? "Awake On" : "Keep Awake" }
+        return tile.label
+    }
+
+    private func handle(_ tile: MacQuickControlTile) {
+        switch tile {
+        case .volume:
+            break
+        case .mute:
+            isMuted.toggle()
+            streamClient.setMacVolume(volume: Float(volume), isMuted: isMuted)
+        case .previous:
+            streamClient.sendMacMediaKey(.previous)
+        case .playPause:
+            streamClient.sendMacMediaKey(.playPause)
+        case .next:
+            streamClient.sendMacMediaKey(.next)
+        case .sleepDisplay:
+            streamClient.sendMacSystemAction(.sleepDisplay)
+            onDismiss()
+        case .lockScreen:
+            confirmLock = true
+        case .keepAwake:
+            let next: UInt16 = streamClient.keepAwakeActive ? 0 : UInt16.max
+            streamClient.setKeepAwake(durationMinutes: next)
+        case .touchMode, .macAudio, .keyBar:
+            onAction(tile)
+        case .upload, .download, .screenshot, .apps, .terminal, .clipboard,
+             .system, .storage, .fitScreen, .hideTopBar, .orientation, .quality, .cursor:
+            onDismiss()
+            onAction(tile)
+        }
+    }
+}
+
+// MARK: - Storage Breakdown & Safe Move to Trash
+
+struct MacStorageView: View {
+    let streamClient: StreamClient
+    let isConnected: Bool
+
+    @State private var breakdown: StreamCodec.StorageBreakdownPayload?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var pendingTrash: StreamCodec.StorageEntry?
+    @State private var statusMessage: String?
+
+    var body: some View {
+        List {
+            if let breakdown {
+                let used = breakdown.totalDiskBytes >= breakdown.freeDiskBytes
+                    ? breakdown.totalDiskBytes - breakdown.freeDiskBytes
+                    : 0
+                let frac = breakdown.totalDiskBytes > 0
+                    ? Double(used) / Double(breakdown.totalDiskBytes)
+                    : 0
+                Section("Disk Space") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Available")
+                            Spacer()
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: breakdown.freeDiskBytes), countStyle: .file))
+                                .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(frac > 0.9 ? .red : .teal)
+                        }
+                        ProgressView(value: min(max(frac, 0), 1))
+                            .tint(frac > 0.9 ? .red : .teal)
+                        Text("Used \(ByteCountFormatter.string(fromByteCount: Int64(clamping: used), countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: Int64(clamping: breakdown.totalDiskBytes), countStyle: .file))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            if let statusMessage {
+                Section {
+                    Label(statusMessage, systemImage: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                }
+            }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section {
+                if isLoading && breakdown == nil {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Scanning biggest folders…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let entries = breakdown?.entries, !entries.isEmpty {
+                    ForEach(entries) { entry in
+                        HStack(spacing: 12) {
+                            Image(systemName: entry.isDirectory ? "folder.fill" : "doc.fill")
+                                .foregroundStyle(entry.canTrash ? Color.accentColor : .secondary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                if let note = entry.note {
+                                    Text(note)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Text((entry.isPartial == true ? "~" : "") + ByteCountFormatter.string(fromByteCount: Int64(clamping: entry.sizeBytes), countStyle: .file))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if entry.canTrash {
+                                Button("Trash", role: .destructive) {
+                                    pendingTrash = entry
+                                }
+                            }
+                        }
+                    }
+                } else if !isLoading {
+                    Text("No large folders or files found.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Largest Items")
+            } footer: {
+                Text("Swipe left on a folder or item to move it safely to your Mac's Trash (recoverable — nothing is permanently deleted).")
+            }
+        }
+        .navigationTitle("Storage")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            await scan()
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await scan() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(isLoading)
+                .accessibilityLabel("Rescan storage")
+            }
+        }
+        .alert(
+            "Move \"\(pendingTrash?.name ?? "")\" to Trash?",
+            isPresented: Binding(
+                get: { pendingTrash != nil },
+                set: { if !$0 { pendingTrash = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Move to Trash", role: .destructive) {
+                guard let entry = pendingTrash else { return }
+                pendingTrash = nil
+                Task { await trash(entry) }
+            }
+        } message: {
+            Text("It stays recoverable in your Mac's Trash until you empty Trash.")
+        }
+        .task {
+            await scan()
+        }
+    }
+
+    private func scan() async {
+        guard isConnected else { return }
+        isLoading = true
+        errorMessage = nil
+        do {
+            breakdown = try await streamClient.fetchStorageBreakdown()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func trash(_ entry: StreamCodec.StorageEntry) async {
+        do {
+            let result = try await streamClient.moveItemToTrash(path: entry.path)
+            if result.ok {
+                statusMessage = result.message
+                await scan()
+            } else {
+                errorMessage = result.message
+            }
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

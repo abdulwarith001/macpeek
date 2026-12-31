@@ -50,6 +50,16 @@ enum StreamMessageType: UInt8, Sendable {
     case appIconRequest = 36
     case setStreamQuality = 37
     case setHostCursorHidden = 38
+    case clipboardHistoryRequest = 39
+    case clearClipboardHistory = 40
+    case macControlsRequest = 41
+    case setMacVolume = 42
+    case macMediaKey = 43
+    case macSystemAction = 44
+    case storageBreakdownRequest = 45
+    case moveItemToTrash = 46
+    case deleteClipboardItem = 47
+    case clipboardImageRequest = 48
 
     // Host -> Client
     case authResult = 100
@@ -77,6 +87,11 @@ enum StreamMessageType: UInt8, Sendable {
     case terminalClosed = 122
     case appIconResult = 123
     case cursorPosition = 124
+    case clipboardHistory = 125
+    case macControlsState = 126
+    case storageBreakdown = 127
+    case trashItemResult = 128
+    case clipboardImageResult = 129
 }
 
 enum CursorSizeOption: Int, CaseIterable, Identifiable, Sendable {
@@ -1393,6 +1408,261 @@ enum StreamCodec {
             return nil
         }
         return (requestID, stats)
+    }
+
+    // MARK: - Clipboard History, Mac Controls & Storage Breakdown
+
+    enum ClipboardItemKind: String, Codable, Sendable {
+        case text
+        case link
+        case image
+    }
+
+    struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
+        let id: String
+        let kind: ClipboardItemKind
+        let text: String?
+        let imageWidth: Int?
+        let imageHeight: Int?
+        let timestampUnix: UInt64
+    }
+
+    struct ClipboardHistoryPayload: Codable, Equatable, Sendable {
+        let items: [ClipboardHistoryItem]
+    }
+
+    enum MacMediaKey: UInt8, CaseIterable, Sendable {
+        case previous = 0
+        case playPause = 1
+        case next = 2
+    }
+
+    enum MacSystemAction: UInt8, Sendable {
+        case sleepDisplay = 0
+        case lockScreen = 1
+    }
+
+    struct MacControlsState: Codable, Equatable, Sendable {
+        let volume: Float
+        let isMuted: Bool
+        let supportsVolume: Bool
+    }
+
+    struct StorageEntry: Codable, Equatable, Identifiable, Sendable {
+        let path: String
+        let name: String
+        let sizeBytes: UInt64
+        let isDirectory: Bool
+        let canTrash: Bool
+        let isPartial: Bool?
+        let note: String?
+
+        var id: String { path }
+    }
+
+    struct StorageBreakdownPayload: Codable, Equatable, Sendable {
+        let totalDiskBytes: UInt64
+        let freeDiskBytes: UInt64
+        let entries: [StorageEntry]
+    }
+
+    static func encodeClipboardHistoryRequest(requestID: UInt32) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        return encodePacket(type: .clipboardHistoryRequest, payload: data)
+    }
+
+    static func decodeClipboardHistoryRequest(_ payload: Data) -> UInt32? {
+        guard payload.count == 4 else { return nil }
+        return readUInt32BE(payload, at: 0)
+    }
+
+    static func encodeClearClipboardHistory() -> Data {
+        encodePacket(type: .clearClipboardHistory, payload: Data())
+    }
+
+    static func encodeDeleteClipboardItem(id: String) -> Data {
+        encodePacket(type: .deleteClipboardItem, payload: Data(id.utf8))
+    }
+
+    static func decodeDeleteClipboardItem(_ payload: Data) -> String? {
+        guard !payload.isEmpty, payload.count <= 128 else { return nil }
+        return String(decoding: payload, as: UTF8.self)
+    }
+
+    static func encodeClipboardImageRequest(requestID: UInt32, id: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(Data(id.utf8))
+        return encodePacket(type: .clipboardImageRequest, payload: data)
+    }
+
+    static func decodeClipboardImageRequest(_ payload: Data) -> (requestID: UInt32, id: String)? {
+        guard payload.count > 4, payload.count <= 132 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let id = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return id.isEmpty ? nil : (requestID, id)
+    }
+
+    static func encodeClipboardImageResult(requestID: UInt32, jpegData: Data?) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        if let jpegData, !jpegData.isEmpty, jpegData.count <= 2 * 1024 * 1024 {
+            data.append(jpegData)
+        }
+        return encodePacket(type: .clipboardImageResult, payload: data)
+    }
+
+    static func decodeClipboardImageResult(_ payload: Data) -> (requestID: UInt32, jpegData: Data?)? {
+        guard payload.count >= 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let bytes = payload.count > 4 ? Data(payload[(s + 4)..<payload.endIndex]) : nil
+        return (requestID, bytes)
+    }
+
+    static func encodeClipboardHistory(requestID: UInt32, history: ClipboardHistoryPayload) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        if let encoded = try? JSONEncoder().encode(history) {
+            data.append(encoded)
+        }
+        return encodePacket(type: .clipboardHistory, payload: data)
+    }
+
+    static func decodeClipboardHistory(_ payload: Data) -> (requestID: UInt32, history: ClipboardHistoryPayload)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        guard let history = try? JSONDecoder().decode(ClipboardHistoryPayload.self, from: Data(payload[(s + 4)..<payload.endIndex])) else {
+            return nil
+        }
+        return (requestID, history)
+    }
+
+    static func encodeMacControlsRequest(requestID: UInt32) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        return encodePacket(type: .macControlsRequest, payload: data)
+    }
+
+    static func decodeMacControlsRequest(_ payload: Data) -> UInt32? {
+        guard payload.count == 4 else { return nil }
+        return readUInt32BE(payload, at: 0)
+    }
+
+    static func encodeSetMacVolume(volume: Float, isMuted: Bool) -> Data {
+        var data = Data(capacity: 5)
+        appendFloat32BE(max(0, min(1, volume)), to: &data)
+        data.append(isMuted ? 1 : 0)
+        return encodePacket(type: .setMacVolume, payload: data)
+    }
+
+    static func decodeSetMacVolume(_ payload: Data) -> (volume: Float, isMuted: Bool)? {
+        guard payload.count == 5 else { return nil }
+        let volume = max(0, min(1, readFloat32BE(payload, at: 0)))
+        let isMuted = payload[payload.startIndex + 4] != 0
+        return (volume, isMuted)
+    }
+
+    static func encodeMacMediaKey(_ key: MacMediaKey) -> Data {
+        encodePacket(type: .macMediaKey, payload: Data([key.rawValue]))
+    }
+
+    static func decodeMacMediaKey(_ payload: Data) -> MacMediaKey? {
+        guard payload.count == 1 else { return nil }
+        return MacMediaKey(rawValue: payload[payload.startIndex])
+    }
+
+    static func encodeMacSystemAction(_ action: MacSystemAction) -> Data {
+        encodePacket(type: .macSystemAction, payload: Data([action.rawValue]))
+    }
+
+    static func decodeMacSystemAction(_ payload: Data) -> MacSystemAction? {
+        guard payload.count == 1 else { return nil }
+        return MacSystemAction(rawValue: payload[payload.startIndex])
+    }
+
+    static func encodeMacControlsState(requestID: UInt32, state: MacControlsState) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        if let encoded = try? JSONEncoder().encode(state) {
+            data.append(encoded)
+        }
+        return encodePacket(type: .macControlsState, payload: data)
+    }
+
+    static func decodeMacControlsState(_ payload: Data) -> (requestID: UInt32, state: MacControlsState)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        guard let state = try? JSONDecoder().decode(MacControlsState.self, from: Data(payload[(s + 4)..<payload.endIndex])) else {
+            return nil
+        }
+        return (requestID, state)
+    }
+
+    static func encodeStorageBreakdownRequest(requestID: UInt32) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        return encodePacket(type: .storageBreakdownRequest, payload: data)
+    }
+
+    static func decodeStorageBreakdownRequest(_ payload: Data) -> UInt32? {
+        guard payload.count == 4 else { return nil }
+        return readUInt32BE(payload, at: 0)
+    }
+
+    static func encodeStorageBreakdown(requestID: UInt32, payload: StorageBreakdownPayload) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        if let encoded = try? JSONEncoder().encode(payload) {
+            data.append(encoded)
+        }
+        return encodePacket(type: .storageBreakdown, payload: data)
+    }
+
+    static func decodeStorageBreakdown(_ payload: Data) -> (requestID: UInt32, breakdown: StorageBreakdownPayload)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        guard let breakdown = try? JSONDecoder().decode(StorageBreakdownPayload.self, from: Data(payload[(s + 4)..<payload.endIndex])) else {
+            return nil
+        }
+        return (requestID, breakdown)
+    }
+
+    static func encodeMoveItemToTrash(requestID: UInt32, path: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(Data(path.utf8))
+        return encodePacket(type: .moveItemToTrash, payload: data)
+    }
+
+    static func decodeMoveItemToTrash(_ payload: Data) -> (requestID: UInt32, path: String)? {
+        guard payload.count > 4 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let s = payload.startIndex
+        let path = String(decoding: payload[(s + 4)..<payload.endIndex], as: UTF8.self)
+        return path.isEmpty ? nil : (requestID, path)
+    }
+
+    static func encodeTrashItemResult(requestID: UInt32, ok: Bool, message: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(ok ? 1 : 0)
+        data.append(Data(message.utf8))
+        return encodePacket(type: .trashItemResult, payload: data)
+    }
+
+    static func decodeTrashItemResult(_ payload: Data) -> (requestID: UInt32, ok: Bool, message: String)? {
+        guard payload.count >= 5 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let ok = payload[payload.startIndex + 4] != 0
+        let s = payload.startIndex
+        let msg = String(decoding: payload[(s + 5)..<payload.endIndex], as: UTF8.self)
+        return (requestID, ok, msg)
     }
 
     static func encodeTerminalOpen(cols: UInt16, rows: UInt16) -> Data {

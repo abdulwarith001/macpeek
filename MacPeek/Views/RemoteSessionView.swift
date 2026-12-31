@@ -76,6 +76,8 @@ struct RemoteSessionView: View {
     @State private var resumeAudioOnActive = false
     @State private var showSettingsSheet = false
     @State private var showAppsSheet = false
+    @State private var showQuickControlsOverlay = false
+    @State private var activeQuickSheet: QuickToolSheet?
     @State private var showShutterFlash = false
     @AppStorage("com.macpeek.audio.muteMacSpeakers") private var muteMacSpeakers = true
     @AppStorage("com.macpeek.transfer.destinationPath") private var sendDestinationPath = "Downloads"
@@ -283,6 +285,28 @@ struct RemoteSessionView: View {
             }
 
             overlayView
+
+            if showQuickControlsOverlay && isConnected {
+                MacQuickControlsOverlay(
+                    streamClient: streamClient,
+                    touchModeActive: touchMode,
+                    macAudioActive: macAudioEnabled,
+                    keyBarActive: showKeyBar,
+                    onDismiss: {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            showQuickControlsOverlay = false
+                        }
+                    },
+                    onCustomize: {
+                        activeQuickSheet = .customizeControls
+                    },
+                    onAction: { tile in
+                        handleQuickControlAction(tile)
+                    }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .zIndex(20)
+            }
         }
         .statusBarHidden(!showToolbar)
         .onAppear {
@@ -422,6 +446,24 @@ struct RemoteSessionView: View {
                 )
             }
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.dark)
+        }
+        .sheet(item: $activeQuickSheet) { sheet in
+            NavigationStack {
+                quickSheetContent(for: sheet)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                activeQuickSheet = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                            }
+                            .accessibilityLabel("Close")
+                        }
+                    }
+            }
+            .presentationDetents(sheet == .terminal ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
             .preferredColorScheme(.dark)
         }
@@ -623,6 +665,20 @@ struct RemoteSessionView: View {
             Spacer(minLength: 4)
 
             Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    showQuickControlsOverlay.toggle()
+                }
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.subheadline)
+                    .frame(width: 34, height: 34)
+                    .background(showQuickControlsOverlay ? AnyShapeStyle(.tint.opacity(0.28)) : AnyShapeStyle(.clear), in: Circle())
+            }
+            .disabled(!isConnected)
+            .opacity(isConnected ? 1 : 0.45)
+            .accessibilityLabel("Quick controls")
+
+            Button {
                 showAppsSheet = true
             } label: {
                 Image(systemName: "square.grid.2x2")
@@ -803,6 +859,133 @@ struct RemoteSessionView: View {
             streamClient.connect(endpoint: endpoint, authMode: target.authMode)
         } else if let host = target.host {
             streamClient.connect(host: host, port: target.port, authMode: target.authMode)
+        }
+    }
+
+    private enum QuickToolSheet: String, Identifiable {
+        case upload
+        case download
+        case terminal
+        case clipboard
+        case system
+        case storage
+        case orientation
+        case quality
+        case cursor
+        case customizeControls
+
+        var id: String { rawValue }
+    }
+
+    private func handleQuickControlAction(_ tile: MacQuickControlTile) {
+        switch tile {
+        case .touchMode:
+            withAnimation(.snappy(duration: 0.22)) {
+                touchMode.toggle()
+                resetZoomToken += 1
+            }
+        case .macAudio:
+            setMacAudioEnabled(!macAudioEnabled, showFeedback: true)
+        case .keyBar:
+            withAnimation(.snappy(duration: 0.2)) {
+                showKeyBar.toggle()
+            }
+        case .fitScreen:
+            resetZoomToken += 1
+        case .hideTopBar:
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showToolbar = false
+            }
+        case .screenshot:
+            triggerShutterFlashAndScreenshot()
+        case .apps:
+            showAppsSheet = true
+        case .upload:
+            activeQuickSheet = .upload
+        case .download:
+            activeQuickSheet = .download
+        case .terminal:
+            activeQuickSheet = .terminal
+        case .clipboard:
+            activeQuickSheet = .clipboard
+        case .system:
+            activeQuickSheet = .system
+        case .storage:
+            activeQuickSheet = .storage
+        case .orientation:
+            activeQuickSheet = .orientation
+        case .quality:
+            activeQuickSheet = .quality
+        case .cursor:
+            activeQuickSheet = .cursor
+        default:
+            break
+        }
+    }
+
+    @ViewBuilder
+    private func quickSheetContent(for sheet: QuickToolSheet) -> some View {
+        switch sheet {
+        case .upload:
+            UploadToMacView(
+                streamClient: streamClient,
+                destinationPath: $sendDestinationPath,
+                isConnected: isConnected,
+                isSendingFile: isSendingFile,
+                onSendPhotoItem: { item in
+                    activeQuickSheet = nil
+                    sendPhotoItemToMac(item)
+                },
+                onSendFileResult: { result in
+                    activeQuickSheet = nil
+                    sendImportedFileToMac(result)
+                }
+            )
+        case .download:
+            MacFileBrowserView(
+                streamClient: streamClient,
+                initialPath: sendDestinationPath
+            )
+        case .terminal:
+            MacTerminalView(streamClient: streamClient, isConnected: isConnected)
+        case .clipboard:
+            MacClipboardView(streamClient: streamClient, isConnected: isConnected)
+        case .system:
+            MacSystemMonitorView(streamClient: streamClient, isConnected: isConnected)
+        case .storage:
+            MacStorageView(streamClient: streamClient, isConnected: isConnected)
+        case .orientation:
+            OrientationPickerView(
+                initialMode: orientationMode,
+                initialTrackpadOnRight: trackpadOnRight,
+                isCurrentlyLandscape: isCurrentlyLandscape,
+                onSave: { chosenMode, chosenTrackpadOnRight in
+                    trackpadOnRight = chosenTrackpadOnRight
+                    activeQuickSheet = nil
+                    setOrientationMode(chosenMode)
+                }
+            )
+        case .quality:
+            StreamQualityPickerView(
+                selectedMode: streamQuality,
+                onSelect: { chosen in
+                    streamQualityRaw = Int(chosen.rawValue)
+                    streamClient.sendStreamQuality(chosen)
+                    activeQuickSheet = nil
+                }
+            )
+        case .cursor:
+            CursorSettingsView(
+                sizeRaw: $cursorSizeRaw,
+                colorRaw: $cursorColorRaw,
+                highContrastOutline: $cursorHighContrastOutline,
+                cursorSpeed: $cursorSpeed,
+                onSizeChanged: { option in
+                    streamClient.sendHostCursorHidden(option.usesOverlay)
+                }
+            )
+        case .customizeControls:
+            MacControlsView()
         }
     }
 
@@ -1591,6 +1774,19 @@ private struct SessionSettingsSheet: View {
                         Label("System", systemImage: "gauge.with.dots.needle.33percent")
                     }
                     .disabled(!isConnected)
+
+                    NavigationLink {
+                        MacClipboardView(streamClient: streamClient, isConnected: isConnected)
+                    } label: {
+                        Label("Clipboard", systemImage: "doc.on.clipboard")
+                    }
+                    .disabled(!isConnected)
+
+                    NavigationLink {
+                        MacControlsView()
+                    } label: {
+                        Label("Mac Controls", systemImage: "slider.horizontal.3")
+                    }
 
                     NavigationLink {
                         KeepMacAwakeView(streamClient: streamClient, isConnected: isConnected)

@@ -629,10 +629,60 @@ private enum HelpCatalog {
                 "Review apps sorted by memory — helper processes are grouped under the main app name so it's easy to read.",
                 "Toggle Show Background Processes if you want to inspect system helpers too, or swipe to Force Quit a stuck app."
             ],
-            tip: "MacPeek prevents accidentally force-quitting itself or protected system processes.",
+            tip: "MacPeek prevents accidentally force-quitting itself or protected system processes. Tap the Storage row to inspect your biggest folders and safely free space.",
             systemImage: "gauge.with.dots.needle.33percent",
             tint: .orange,
             keywords: ["system", "monitor", "cpu", "ram", "memory", "storage", "disk", "battery", "charging", "slow", "freeze", "force quit"]
+        ),
+        HelpTopic(
+            id: "clipboard-history",
+            category: .tools,
+            title: "24-Hour Clipboard History",
+            summary: "Look back at text, links, and images you copied over the last 24 hours without losing older copies.",
+            location: "Session Settings → Tools → Clipboard (or add Clipboard to Quick Controls)",
+            steps: [
+                "MacPeek Host quietly watches your Mac clipboard every 2 seconds in the background — even when you haven't opened MacPeek.",
+                "Open Clipboard to filter by All, Text, Links, or Images, or search right from the top bar.",
+                "Tap any card to copy it straight back; tap Show more on long text to expand in place, or View all / long-press for full view and Delete.",
+                "Use the top-right ⋯ menu to Refresh or Clear All History."
+            ],
+            tip: "Everything expires automatically after 24 hours, stays locally on your Mac (never synced to iCloud), and skips password-manager copies marked concealed.",
+            systemImage: "doc.on.clipboard",
+            tint: .cyan,
+            keywords: ["clipboard", "history", "paste", "copy", "copied", "vault", "24 hours", "links", "images", "clear", "previous"]
+        ),
+        HelpTopic(
+            id: "quick-controls",
+            category: .tools,
+            title: "Quick Controls Overlay",
+            summary: "Float a customizable frosted-glass grid of shortcuts, volume, media, and settings toggles over your Mac screen.",
+            location: "Controls button (top bar, next to Apps) • Customize in Settings → Tools → Mac Controls",
+            steps: [
+                "Tap the slider icon in the top bar while connected to float Quick Controls over the live Mac display.",
+                "Adjust Mac volume, mute, play/pause, sleep the screen, lock your Mac, keep awake, take a screenshot, or jump straight to Upload, Download, Apps, Terminal, Clipboard, System, Storage, and display toggles.",
+                "Tap Edit in the overlay header (or go to Settings → Tools → Mac Controls) to add, remove, or drag-reorder any of the 24 available tiles.",
+                "Tap anywhere outside the card to close it."
+            ],
+            tip: "Live toggles like Touch Mode, Mac Audio, Key Bar, Mute, and Keep Awake highlight directly in the grid when active.",
+            systemImage: "slider.horizontal.3",
+            tint: .indigo,
+            keywords: ["quick controls", "control center", "overlay", "volume", "mute", "media", "play", "pause", "lock", "sleep screen", "shortcuts", "customize", "reorder"]
+        ),
+        HelpTopic(
+            id: "storage-breakdown",
+            category: .tools,
+            title: "Storage Breakdown & Safe Trash",
+            summary: "Spot which folders and build caches are eating disk space on your Mac and move items safely to Trash.",
+            location: "Session Settings → Tools → System → Storage (or add Storage to Quick Controls)",
+            steps: [
+                "Open System Monitor and tap the Storage row to scan your largest Home folders, Xcode DerivedData, and a read-only App Caches summary.",
+                "Sizes marked with ~ are fast partial estimates so scans finish in seconds even on huge developer folders.",
+                "Swipe left on any trashable item and confirm Move to Trash."
+            ],
+            tip: "Nothing is ever permanently deleted — items stay recoverable in your Mac's Trash until you empty it.",
+            systemImage: "internaldrive",
+            tint: .teal,
+            keywords: ["storage", "disk", "space", "full", "low storage", "cleanup", "free space", "trash", "deriveddata", "caches", "folders", "large files"]
         ),
         HelpTopic(
             id: "keep-mac-awake",

@@ -908,8 +908,13 @@ struct RemoteSessionView: View {
             }
         case .sleepDisplay:
             resumeAudioOnActive = false
-            disconnectReleasingAudioIfNeeded(silent: true)
-            dismiss()
+            streamClient.sendMacSystemAction(.sleepDisplay) {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    disconnectReleasingAudioIfNeeded(silent: true)
+                    dismiss()
+                }
+            }
         case .screenshot:
             triggerShutterFlashAndScreenshot()
         case .apps:

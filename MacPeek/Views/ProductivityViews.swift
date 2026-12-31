@@ -1780,7 +1780,7 @@ enum MacQuickControlTile: String, CaseIterable, Identifiable, Sendable {
         case .previous: return "Previous"
         case .playPause: return "Play / Pause"
         case .next: return "Next"
-        case .sleepDisplay: return "Sleep Screen"
+        case .sleepDisplay: return "Sleep Mac"
         case .lockScreen: return "Lock Mac"
         case .keepAwake: return "Keep Awake"
         case .upload: return "Upload"
@@ -1983,6 +1983,7 @@ struct MacQuickControlsOverlay: View {
     @State private var isMuted = false
     @State private var supportsVolume = true
     @State private var confirmLock = false
+    @State private var confirmSleep = false
     @State private var lastVolumeSendAt: CFAbsoluteTime = 0
 
     private var tiles: [MacQuickControlTile] {
@@ -2125,6 +2126,15 @@ struct MacQuickControlsOverlay: View {
         } message: {
             Text("If you have Face ID Unlock saved, you can unlock it right from MacPeek anytime.")
         }
+        .alert("Put your Mac to sleep?", isPresented: $confirmSleep) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sleep Mac", role: .destructive) {
+                onDismiss()
+                onAction(.sleepDisplay)
+            }
+        } message: {
+            Text("This puts your entire Mac to sleep. You can wake it from home Wi-Fi with Wake-on-LAN or directly at your Mac — Tailscale can't wake it from outside.")
+        }
         .task {
             if let state = try? await streamClient.fetchMacControlsState() {
                 volume = Double(state.volume)
@@ -2172,9 +2182,7 @@ struct MacQuickControlsOverlay: View {
         case .next:
             streamClient.sendMacMediaKey(.next)
         case .sleepDisplay:
-            streamClient.sendMacSystemAction(.sleepDisplay)
-            onDismiss()
-            onAction(.sleepDisplay)
+            confirmSleep = true
         case .lockScreen:
             confirmLock = true
         case .keepAwake:

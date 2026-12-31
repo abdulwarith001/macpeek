@@ -918,9 +918,9 @@ enum SystemTools {
         case .sleepDisplay:
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-            proc.arguments = ["displaysleepnow"]
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
+            proc.arguments = ["sleepnow"]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             try? proc.run()
         case .lockScreen:
             // macOS system shortcut Control + Command + Q

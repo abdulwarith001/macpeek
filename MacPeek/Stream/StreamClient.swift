@@ -1080,9 +1080,46 @@ final class StreamClient {
         Self.send(StreamCodec.encodeMacMediaKey(key), on: conn)
     }
 
-    func sendMacSystemAction(_ action: StreamCodec.MacSystemAction) {
-        guard let conn = connection else { return }
-        Self.send(StreamCodec.encodeMacSystemAction(action), on: conn)
+    func sendMacSystemAction(_ action: StreamCodec.MacSystemAction, completion: (() -> Void)? = nil) {
+        guard let conn = connection else {
+            completion?()
+            return
+        }
+        let packet = StreamCodec.encodeMacSystemAction(action)
+        guard let completion else {
+            Self.send(packet, on: conn)
+            return
+        }
+
+        final class OnceGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var fired = false
+            private let action: () -> Void
+            init(_ action: @escaping () -> Void) { self.action = action }
+            func fire() {
+                lock.lock()
+                guard !fired else {
+                    lock.unlock()
+                    return
+                }
+                fired = true
+                lock.unlock()
+                action()
+            }
+        }
+
+        let finish = OnceGate {
+            Task { @MainActor in
+                completion()
+            }
+        }
+
+        conn.send(content: packet, completion: .contentProcessed { _ in
+            finish.fire()
+        })
+        networkQueue.asyncAfter(deadline: .now() + 0.5) {
+            finish.fire()
+        }
     }
 
     func fetchStorageBreakdown() async throws -> StreamCodec.StorageBreakdownPayload {

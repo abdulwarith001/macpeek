@@ -675,14 +675,14 @@ private enum HelpCatalog {
             location: "Controls button (top bar, next to Apps) • Customize in Settings → Tools → Mac Controls",
             steps: [
                 "Tap the slider icon in the top bar while connected to float Quick Controls over the live Mac display.",
-                "Adjust Mac volume, mute, play/pause, sleep the screen, lock your Mac, keep awake, take a screenshot, or jump straight to Upload, Download, Apps, Terminal, Clipboard, System, Storage, and display toggles.",
+                "Adjust Mac volume, mute, play/pause, put your Mac to sleep (confirmed — wakes via home Wi-Fi or directly at your Mac), lock your Mac, keep awake, take a screenshot, or jump straight to Upload, Download, Apps, Terminal, Clipboard, System, Storage, and display toggles.",
                 "Tap Edit in the overlay header (or go to Settings → Tools → Mac Controls) to add, remove, or drag-reorder any of the 24 available tiles.",
                 "Tap anywhere outside the card to close it."
             ],
             tip: "Live toggles like Touch Mode, Mac Audio, Key Bar, Mute, and Keep Awake highlight directly in the grid when active.",
             systemImage: "slider.horizontal.3",
             tint: .indigo,
-            keywords: ["quick controls", "control center", "overlay", "volume", "mute", "media", "play", "pause", "lock", "sleep screen", "shortcuts", "customize", "reorder"]
+            keywords: ["quick controls", "control center", "overlay", "volume", "mute", "media", "play", "pause", "lock", "sleep mac", "sleep", "shortcuts", "customize", "reorder"]
         ),
         HelpTopic(
             id: "storage-breakdown",

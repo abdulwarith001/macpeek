@@ -60,6 +60,7 @@ struct RemoteSessionView: View {
     @State private var hasRenderedFirstFrame = false
     @State private var isCurrentlyLandscape = false
     @AppStorage("com.macpeek.display.orientationMode") private var orientationModeRaw = SessionOrientationMode.auto.rawValue
+    @AppStorage("com.macpeek.display.streamQuality") private var streamQualityRaw = Int(StreamQualityMode.auto.rawValue)
     @AppStorage("com.macpeek.display.touchMode") private var touchMode = false
     @State private var autoHidToolbarForTouchLandscape = false
     @State private var trackpadOnRight = true
@@ -92,6 +93,10 @@ struct RemoteSessionView: View {
 
     private var orientationMode: SessionOrientationMode {
         SessionOrientationMode(rawValue: orientationModeRaw) ?? .auto
+    }
+
+    private var streamQuality: StreamQualityMode {
+        UInt8(exactly: streamQualityRaw).flatMap(StreamQualityMode.init(rawValue:)) ?? .auto
     }
 
     private var isConnected: Bool {
@@ -304,15 +309,18 @@ struct RemoteSessionView: View {
         }
         .onChange(of: streamClient.state) { _, newState in
             if case .connected(_, let w, let h) = newState {
+                cursorController.setDesktopSize(CGSize(width: w, height: h))
                 if !didMarkConnected {
                     didMarkConnected = true
-                    cursorController.setDesktopSize(CGSize(width: w, height: h))
                     if let id = target.savedMacID {
                         savedStore.markConnected(id: id)
                     }
                     if resumeAudioOnActive {
                         resumeAudioOnActive = false
                         setMacAudioEnabled(true, showFeedback: false)
+                    }
+                    if streamQuality != .auto {
+                        streamClient.sendStreamQuality(streamQuality)
                     }
                     applyOrientationMode(forceResetZoom: false)
                     syncToolbarForTouchLandscape(isWide: isCurrentlyLandscape, isTouch: touchMode)
@@ -330,6 +338,7 @@ struct RemoteSessionView: View {
                 isConnected: isConnected,
                 streamClient: streamClient,
                 orientationMode: orientationMode,
+                streamQuality: streamQuality,
                 isCurrentlyLandscape: isCurrentlyLandscape,
                 touchMode: $touchMode,
                 trackpadOnRight: $trackpadOnRight,
@@ -341,6 +350,10 @@ struct RemoteSessionView: View {
                 hasTVOption: onSwitchToTV != nil,
                 onSetOrientationMode: { mode in
                     setOrientationMode(mode)
+                },
+                onSetStreamQuality: { mode in
+                    streamQualityRaw = Int(mode.rawValue)
+                    streamClient.sendStreamQuality(mode)
                 },
                 onFitScreen: {
                     resetZoomToken += 1
@@ -1453,6 +1466,7 @@ private struct SessionSettingsSheet: View {
     let isConnected: Bool
     let streamClient: StreamClient
     let orientationMode: SessionOrientationMode
+    let streamQuality: StreamQualityMode
     let isCurrentlyLandscape: Bool
     @Binding var touchMode: Bool
     @Binding var trackpadOnRight: Bool
@@ -1463,6 +1477,7 @@ private struct SessionSettingsSheet: View {
     let muteMacSpeakers: Bool
     let hasTVOption: Bool
     let onSetOrientationMode: (SessionOrientationMode) -> Void
+    let onSetStreamQuality: (StreamQualityMode) -> Void
     let onFitScreen: () -> Void
     let onHideTopBar: () -> Void
     let onSetMacAudio: (Bool) -> Void
@@ -1558,6 +1573,22 @@ private struct SessionSettingsSheet: View {
                 Section("Display") {
                     Toggle(isOn: $touchMode) {
                         Label("Full-Screen Touch Mode", systemImage: "hand.point.up.left")
+                    }
+
+                    NavigationLink {
+                        StreamQualityPickerView(
+                            selectedMode: streamQuality,
+                            onSelect: { chosen in
+                                onSetStreamQuality(chosen)
+                            }
+                        )
+                    } label: {
+                        HStack {
+                            Label("Stream Quality", systemImage: "speedometer")
+                            Spacer()
+                            Text(streamQuality.label)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     NavigationLink {
@@ -1964,6 +1995,56 @@ private struct TouchModeFloatingPill: View {
         )
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct StreamQualityPickerView: View {
+    let selectedMode: StreamQualityMode
+    let onSelect: (StreamQualityMode) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var choice: StreamQualityMode
+
+    init(selectedMode: StreamQualityMode, onSelect: @escaping (StreamQualityMode) -> Void) {
+        self.selectedMode = selectedMode
+        self.onSelect = onSelect
+        _choice = State(initialValue: selectedMode)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(StreamQualityMode.allCases) { mode in
+                    Button {
+                        choice = mode
+                        onSelect(mode)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mode.label)
+                                    .foregroundStyle(.primary)
+                                Text(mode.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if choice == mode {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } footer: {
+                Text("Auto uses full 60 fps on home Wi-Fi and switches to a lighter 30 fps stream over Tailscale so it stays responsive.")
+            }
+        }
+        .navigationTitle("Stream Quality")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

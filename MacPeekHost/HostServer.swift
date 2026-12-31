@@ -67,6 +67,8 @@ final class HostServer {
     @ObservationIgnored private var activeConnection: NWConnection?
     @ObservationIgnored private var activeReceiveTask: Task<Void, Never>?
     @ObservationIgnored private var activeStreamer: ScreenStreamer?
+    @ObservationIgnored private var activeBackpressureGate: VideoBackpressureGate?
+    @ObservationIgnored private var activeConnectionIsRemote = false
     @ObservationIgnored private var heldDragButton: StreamMouseButton?
     @ObservationIgnored private var sleepAssertionID: IOPMAssertionID = 0
     @ObservationIgnored private var hasSleepAssertion = false
@@ -333,7 +335,7 @@ final class HostServer {
             connection.start(queue: clientQueue)
 
             do {
-                try await Self.waitForReady(connection: connection, queue: clientQueue, timeoutSeconds: 6.0)
+                try await Self.waitForReady(connection: connection, queue: clientQueue, timeoutSeconds: 12.0)
 
                 let (typeByte, payload) = try await reader.readPacket()
                 let authenticatedDeviceID: String
@@ -463,15 +465,33 @@ final class HostServer {
                     }
                 }
 
+                let isRemote = Self.isRemoteConnection(connection)
+                let initialProfile = StreamQualityMode.auto.resolvedProfile(isRemote: isRemote)
+                let backpressureGate = VideoBackpressureGate(maxInFlightBytes: initialProfile.maxInFlightBytes)
+                final class StreamerBox: @unchecked Sendable {
+                    weak var value: ScreenStreamer?
+                }
+                let streamerBox = StreamerBox()
+
                 let streamer = ScreenStreamer(
                     onConfig: { sps, pps in
                         Self.send(StreamCodec.encodeVideoConfig(sps: sps, pps: pps), on: connection, onFailure: triggerDisconnect)
                     },
                     onFrame: { isKeyframe, ptsUS, avccData in
+                        let packet = StreamCodec.encodeVideoFrame(isKeyframe: isKeyframe, ptsMicroseconds: ptsUS, avccData: avccData)
+                        let size = packet.count
+                        guard backpressureGate.shouldSend(isKeyframe: isKeyframe, byteCount: size) else { return }
                         Self.send(
-                            StreamCodec.encodeVideoFrame(isKeyframe: isKeyframe, ptsMicroseconds: ptsUS, avccData: avccData),
+                            packet,
                             on: connection,
-                            onFailure: triggerDisconnect
+                            onComplete: { failed in
+                                let shouldRequestKeyframe = backpressureGate.didCompleteSend(byteCount: size)
+                                if failed {
+                                    triggerDisconnect()
+                                } else if shouldRequestKeyframe {
+                                    streamerBox.value?.requestKeyframe()
+                                }
+                            }
                         )
                     },
                     onAudioFrame: { sampleRate, channels, pcmData in
@@ -490,10 +510,11 @@ final class HostServer {
                         }
                     }
                 )
+                streamerBox.value = streamer
 
                 let dims: (width: Int, height: Int)
                 do {
-                    dims = try await Self.startCaptureWithTimeout(streamer: streamer, maxWidth: 1920, timeoutSeconds: 10)
+                    dims = try await Self.startCaptureWithTimeout(streamer: streamer, profile: initialProfile, timeoutSeconds: 10)
                 } catch {
                     let msg = "Could not start screen capture: \(error.localizedDescription)"
                     Self.send(StreamCodec.encodeError(msg), on: connection)
@@ -519,10 +540,14 @@ final class HostServer {
                     self.disconnectActiveClient()
                     self.activeConnection = connection
                     self.activeStreamer = streamer
+                    self.activeBackpressureGate = backpressureGate
+                    self.activeConnectionIsRemote = isRemote
                     self.connectedDeviceID = authenticatedDeviceID
                     self.connectedClientName = authenticatedDeviceName
-                    self.streamResolution = "\(dims.width)×\(dims.height) • 60 fps"
-                    self.statusMessage = "Streaming to \(authenticatedDeviceName)"
+                    self.streamResolution = "\(dims.width)×\(dims.height) • \(initialProfile.fps) fps"
+                    self.statusMessage = isRemote
+                        ? "Streaming to \(authenticatedDeviceName) (Remote)"
+                        : "Streaming to \(authenticatedDeviceName)"
                     self.lastError = nil
                     return true
                 }
@@ -667,12 +692,12 @@ final class HostServer {
 
     nonisolated private static func startCaptureWithTimeout(
         streamer: ScreenStreamer,
-        maxWidth: Int,
+        profile: StreamQualityProfile,
         timeoutSeconds: Double
     ) async throws -> (width: Int, height: Int) {
         try await withThrowingTaskGroup(of: (width: Int, height: Int).self) { group in
             group.addTask {
-                try await streamer.start(maxWidth: maxWidth)
+                try await streamer.start(profile: profile)
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(timeoutSeconds))
@@ -851,6 +876,9 @@ final class HostServer {
         case .setKeepAwake:
             handleSetKeepAwake(payload: payload, on: connection)
 
+        case .setStreamQuality:
+            handleSetStreamQuality(payload: payload, streamer: streamer, on: connection)
+
         case .searchFiles:
             handleSearchFiles(payload: payload, on: connection)
 
@@ -963,6 +991,8 @@ final class HostServer {
 
         let streamer = activeStreamer
         activeStreamer = nil
+        activeBackpressureGate = nil
+        activeConnectionIsRemote = false
         if let streamer {
             Task {
                 await streamer.stop()
@@ -1833,6 +1863,82 @@ final class HostServer {
         })
     }
 
+    private nonisolated static func send(
+        _ data: Data,
+        on connection: NWConnection,
+        onComplete: @escaping @Sendable (Bool) -> Void
+    ) {
+        connection.send(content: data, completion: .contentProcessed { error in
+            onComplete(error != nil)
+        })
+    }
+
+    private func handleSetStreamQuality(payload: Data, streamer: ScreenStreamer, on connection: NWConnection) {
+        guard activeConnection === connection,
+              let mode = StreamCodec.decodeSetStreamQuality(payload) else { return }
+        let profile = mode.resolvedProfile(isRemote: activeConnectionIsRemote)
+        activeBackpressureGate?.setMaxInFlightBytes(profile.maxInFlightBytes)
+        let hostName = Host.current().localizedName ?? "Mac"
+        Task { [weak self] in
+            do {
+                let dims = try await streamer.applyQuality(profile)
+                await MainActor.run { [weak self] in
+                    guard let self, self.activeConnection === connection else { return }
+                    self.streamResolution = "\(dims.width)×\(dims.height) • \(profile.fps) fps"
+                    Self.send(StreamCodec.encodeStreamInfo(width: dims.width, height: dims.height, hostName: hostName), on: connection)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.activeConnection === connection else { return }
+                    self.lastError = "Unable to switch quality: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    nonisolated private static func isRemoteConnection(_ connection: NWConnection) -> Bool {
+        let endpoint = connection.currentPath?.remoteEndpoint ?? connection.endpoint
+        guard case .hostPort(let host, _) = endpoint else { return false }
+        var raw: String
+        switch host {
+        case .ipv4(let addr):
+            raw = "\(addr)"
+        case .ipv6(let addr):
+            raw = "\(addr)"
+        case .name(let name, _):
+            raw = name
+        @unknown default:
+            return false
+        }
+        if let pct = raw.firstIndex(of: "%") {
+            raw = String(raw[..<pct])
+        }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("::ffff:") {
+            raw = String(lower.dropFirst(7))
+        } else {
+            raw = lower
+        }
+        if raw == "::1" || raw.hasPrefix("fe80:") {
+            return false
+        }
+        if raw.hasPrefix("fd7a:115c:a1e0:") || raw.hasSuffix(".ts.net") {
+            return true
+        }
+        let octets = raw.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4 else { return false }
+        let a = octets[0], b = octets[1]
+        if a == 100 && (64...127).contains(b) {
+            return true
+        }
+        let isLAN = a == 10
+            || a == 127
+            || (a == 192 && b == 168)
+            || (a == 172 && (16...31).contains(b))
+            || (a == 169 && b == 254)
+        return !isLAN
+    }
+
     private nonisolated static func waitForReady(
         connection: NWConnection,
         queue: DispatchQueue,
@@ -2032,6 +2138,60 @@ private enum PairedDevicesKeychain {
             return []
         }
         return decoded
+    }
+}
+
+private final class VideoBackpressureGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlightFrames = 0
+    private var inFlightBytes = 0
+    private var maxInFlightBytes: Int
+    private var needsKeyframe = false
+    private let maxInFlightFrames = 2
+    private let maxKeyframeStallBytes = 2 * 1024 * 1024
+
+    init(maxInFlightBytes: Int) {
+        self.maxInFlightBytes = maxInFlightBytes
+    }
+
+    func setMaxInFlightBytes(_ bytes: Int) {
+        lock.lock()
+        maxInFlightBytes = max(64 * 1024, bytes)
+        lock.unlock()
+    }
+
+    func shouldSend(isKeyframe: Bool, byteCount: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if isKeyframe {
+            guard inFlightBytes < maxKeyframeStallBytes else {
+                needsKeyframe = true
+                return false
+            }
+            inFlightFrames += 1
+            inFlightBytes += byteCount
+            needsKeyframe = false
+            return true
+        }
+        if inFlightFrames >= maxInFlightFrames || inFlightBytes >= maxInFlightBytes {
+            needsKeyframe = true
+            return false
+        }
+        inFlightFrames += 1
+        inFlightBytes += byteCount
+        return true
+    }
+
+    func didCompleteSend(byteCount: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        inFlightFrames = max(0, inFlightFrames - 1)
+        inFlightBytes = max(0, inFlightBytes - byteCount)
+        if inFlightFrames == 0 && needsKeyframe {
+            needsKeyframe = false
+            return true
+        }
+        return false
     }
 }
 

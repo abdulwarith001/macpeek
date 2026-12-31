@@ -22,6 +22,7 @@ final class H264Encoder: @unchecked Sendable {
         height: Int,
         bitrate: Int = 12_000_000,
         fps: Int = 60,
+        maxKeyframeIntervalSeconds: Double = 2.0,
         onConfig: @escaping @Sendable (Data, Data) -> Void,
         onFrame: @escaping @Sendable (Bool, UInt64, Data) -> Void
     ) throws {
@@ -58,8 +59,9 @@ final class H264Encoder: @unchecked Sendable {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 2) as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 2.0 as CFNumber)
+        let keyIntervalFrames = max(15, Int((Double(fps) * maxKeyframeIntervalSeconds).rounded()))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: keyIntervalFrames as CFNumber)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: maxKeyframeIntervalSeconds as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
 

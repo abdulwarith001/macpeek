@@ -77,7 +77,7 @@ final class StreamClient {
             let reader = ClientPacketReader(connection: conn)
             var didCompleteAuth = false
             do {
-                try await Self.waitForReady(connection: conn, queue: queue, timeoutSeconds: 6.0)
+                try await Self.waitForReady(connection: conn, queue: queue, timeoutSeconds: 12.0)
                 await MainActor.run { [weak self] in
                     self?.state = .authenticating
                 }
@@ -330,9 +330,8 @@ final class StreamClient {
                             || msg.localizedCaseInsensitiveContains("handshake")
                             || msg.localizedCaseInsensitiveContains("decrypt")
                             || msg.localizedCaseInsensitiveContains("alert")
-                            || msg.localizedCaseInsensitiveContains("closed")
-                            || msg.localizedCaseInsensitiveContains("reset")
-                            || msg.localizedCaseInsensitiveContains("timed out")
+                            || msg.localizedCaseInsensitiveContains("bad_record_mac")
+                            || msg.localizedCaseInsensitiveContains("unknown_psk_identity")
                     )
                     if isAuthOrTLSFailure {
                         let promptMessage: String
@@ -382,7 +381,7 @@ final class StreamClient {
         defer { conn.cancel() }
 
         do {
-            try await waitForReady(connection: conn, queue: queue, timeoutSeconds: 6.0)
+            try await waitForReady(connection: conn, queue: queue, timeoutSeconds: 12.0)
             send(
                 StreamCodec.encodePairRequest(
                     pin: pin,
@@ -622,6 +621,11 @@ final class StreamClient {
             StreamCodec.encodeSetAudioEnabled(enabled: enabled, muteMacSpeakers: muteMacSpeakers),
             on: connection
         )
+    }
+
+    func sendStreamQuality(_ mode: StreamQualityMode) {
+        guard let connection else { return }
+        Self.send(StreamCodec.encodeSetStreamQuality(mode), on: connection)
     }
 
     /// Sends `setAudioEnabled(false)` and waits for it to flush (up to 350ms) before cancelling

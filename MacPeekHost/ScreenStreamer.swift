@@ -13,13 +13,17 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
     private let audioLock = NSLock()
     private var audioEnabled = false
 
+    private let encoderLock = NSLock()
     private var stream: SCStream?
+    private var displaySize: CGSize = .zero
+    private var activeProfile: StreamQualityProfile = .high
     private var encoder: H264Encoder?
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastPTS: CMTime = .invalid
     private var lastDuration: CMTime = .invalid
     private(set) var outputWidth: Int = 0
     private(set) var outputHeight: Int = 0
+    private(set) var outputFPS: Int = 60
 
     private let onConfig: @Sendable (Data, Data) -> Void
     private let onFrame: @Sendable (Bool, UInt64, Data) -> Void
@@ -50,7 +54,45 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
         return audioEnabled
     }
 
-    func start(maxWidth: Int = 1920) async throws -> (width: Int, height: Int) {
+    private var currentEncoder: H264Encoder? {
+        encoderLock.lock()
+        defer { encoderLock.unlock() }
+        return encoder
+    }
+
+    private func replaceEncoder(_ newEncoder: H264Encoder?) -> H264Encoder? {
+        encoderLock.lock()
+        let old = encoder
+        encoder = newEncoder
+        encoderLock.unlock()
+        return old
+    }
+
+    private static func makeStreamConfiguration(width: Int, height: Int, fps: Int) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.width = width
+        config.height = height
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, fps)))
+        config.queueDepth = 3
+        config.showsCursor = true
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.capturesAudio = true
+        config.excludesCurrentProcessAudio = true
+        config.sampleRate = 48_000
+        config.channelCount = 2
+        return config
+    }
+
+    private static func scaledDimensions(for size: CGSize, maxWidth: Int) -> (width: Int, height: Int) {
+        let srcW = max(1.0, Double(size.width))
+        let srcH = max(1.0, Double(size.height))
+        let scale = min(1.0, Double(maxWidth) / srcW)
+        let targetW = max(2, Int((srcW * scale).rounded()) & ~1)
+        let targetH = max(2, Int((srcH * scale).rounded()) & ~1)
+        return (targetW, targetH)
+    }
+
+    func start(profile: StreamQualityProfile = .high) async throws -> (width: Int, height: Int) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else {
             throw NSError(
@@ -60,37 +102,27 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
             )
         }
 
-        // Preserve aspect ratio while capping width for crisp, low-latency Wi-Fi streaming.
-        let srcW = Double(display.width)
-        let srcH = Double(display.height)
-        let scale = min(1.0, Double(maxWidth) / max(1.0, srcW))
-        let targetW = max(2, Int((srcW * scale).rounded()) & ~1)
-        let targetH = max(2, Int((srcH * scale).rounded()) & ~1)
-        self.outputWidth = targetW
-        self.outputHeight = targetH
+        let size = CGSize(width: display.width, height: display.height)
+        self.displaySize = size
+        self.activeProfile = profile
+        let dims = Self.scaledDimensions(for: size, maxWidth: profile.maxWidth)
+        self.outputWidth = dims.width
+        self.outputHeight = dims.height
+        self.outputFPS = profile.fps
 
-        let encoder = try H264Encoder(
-            width: targetW,
-            height: targetH,
-            bitrate: 12_000_000,
-            fps: 60,
+        let newEncoder = try H264Encoder(
+            width: dims.width,
+            height: dims.height,
+            bitrate: profile.bitrate,
+            fps: profile.fps,
+            maxKeyframeIntervalSeconds: profile.maxKeyframeIntervalSeconds,
             onConfig: onConfig,
             onFrame: onFrame
         )
-        self.encoder = encoder
+        _ = replaceEncoder(newEncoder)
 
         let filter = SCContentFilter(display: display, excludingWindows: [])
-        let config = SCStreamConfiguration()
-        config.width = targetW
-        config.height = targetH
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-        config.queueDepth = 3
-        config.showsCursor = true
-        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        config.capturesAudio = true
-        config.excludesCurrentProcessAudio = true
-        config.sampleRate = 48_000
-        config.channelCount = 2
+        let config = Self.makeStreamConfiguration(width: dims.width, height: dims.height, fps: profile.fps)
 
         let scStream = SCStream(filter: filter, configuration: config, delegate: self)
         try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
@@ -98,18 +130,58 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
         try await scStream.startCapture()
         self.stream = scStream
 
-        return (targetW, targetH)
+        return dims
+    }
+
+    /// Live-updates capture resolution, frame rate, and H.264 bitrate without stopping the stream.
+    func applyQuality(_ profile: StreamQualityProfile) async throws -> (width: Int, height: Int) {
+        guard let activeStream = stream, displaySize.width > 0, displaySize.height > 0 else {
+            return (outputWidth, outputHeight)
+        }
+        if profile == activeProfile {
+            return (outputWidth, outputHeight)
+        }
+
+        let dims = Self.scaledDimensions(for: displaySize, maxWidth: profile.maxWidth)
+        let newEncoder = try H264Encoder(
+            width: dims.width,
+            height: dims.height,
+            bitrate: profile.bitrate,
+            fps: profile.fps,
+            maxKeyframeIntervalSeconds: profile.maxKeyframeIntervalSeconds,
+            onConfig: onConfig,
+            onFrame: onFrame
+        )
+
+        let config = Self.makeStreamConfiguration(width: dims.width, height: dims.height, fps: profile.fps)
+        try await activeStream.updateConfiguration(config)
+
+        self.activeProfile = profile
+        self.outputWidth = dims.width
+        self.outputHeight = dims.height
+        self.outputFPS = profile.fps
+
+        let oldEncoder = replaceEncoder(newEncoder)
+        oldEncoder?.invalidate()
+        sampleQueue.async { [weak self] in
+            // Drop old-sized buffer so the next encoded frame matches the new resolution cleanly.
+            self?.lastPixelBuffer = nil
+            self?.lastPTS = .invalid
+            self?.lastDuration = .invalid
+        }
+        return dims
     }
 
     func requestKeyframe() {
-        encoder?.requestKeyframe()
+        currentEncoder?.requestKeyframe()
         // If the Mac screen is static, ScreenCaptureKit may not emit a new frame right away.
         // Re-encode the most recent frame so the iPhone shows the desktop instantly.
         sampleQueue.async { [weak self] in
-            guard let self, let buffer = self.lastPixelBuffer, let encoder = self.encoder else { return }
+            guard let self, let buffer = self.lastPixelBuffer, let encoder = self.currentEncoder else { return }
+            let fpsScale = CMTimeScale(max(1, self.outputFPS))
             let nextPTS: CMTime
             if self.lastPTS.isValid {
-                nextPTS = CMTimeAdd(self.lastPTS, CMTime(value: 1, timescale: 60))
+                nextPTS = CMTimeAdd(self.lastPTS, CMTime(value: 1, timescale: fpsScale))
             } else {
                 nextPTS = CMClockGetTime(CMClockGetHostTimeClock())
             }
@@ -131,8 +203,8 @@ final class ScreenStreamer: NSObject, @unchecked Sendable {
             self?.lastPTS = .invalid
             self?.lastDuration = .invalid
         }
-        encoder?.invalidate()
-        encoder = nil
+        let oldEncoder = replaceEncoder(nil)
+        oldEncoder?.invalidate()
     }
 
     private func handleAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
@@ -241,7 +313,7 @@ extension ScreenStreamer: SCStreamOutput, SCStreamDelegate {
             lastPixelBuffer = pixelBuffer
             lastPTS = pts
             lastDuration = duration
-            encoder?.encode(pixelBuffer: pixelBuffer, presentationTimeStamp: pts, duration: duration)
+            currentEncoder?.encode(pixelBuffer: pixelBuffer, presentationTimeStamp: pts, duration: duration)
 
         case .audio:
             handleAudioSampleBuffer(sampleBuffer)

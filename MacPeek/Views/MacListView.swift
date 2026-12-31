@@ -294,9 +294,6 @@ struct MacListView: View {
                             ? "Online on local Wi-Fi"
                             : (target.host ?? target.displayName)
                         let saved = target.savedMacID.flatMap { id in savedStore.macs.first(where: { $0.id == id }) }
-                        if let savedID = target.savedMacID {
-                            try? KeychainStore.deleteCredential(for: savedID)
-                        }
                         activeSession = nil
                         pendingPrompt = PendingConnectionPrompt(
                             displayName: target.displayName,

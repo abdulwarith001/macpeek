@@ -302,10 +302,10 @@ private enum HelpCatalog {
                 "Turn Tailscale on for both devices.",
                 "Tap + in MacPeek and enter your Mac's Tailscale IP (100.x.y.z) with port 5910."
             ],
-            tip: "Your connection stays doubly encrypted — Tailscale plus MacPeek's own TLS encryption — with zero port forwarding.",
+            tip: "You only need one card: pair on home Wi-Fi once, then add your Mac's Tailscale IP in Edit → Host. At home MacPeek uses fast Local Wi-Fi; outside it automatically switches to Tailscale (and remembers your pairing key even if a connection times out).",
             systemImage: "network",
             tint: .teal,
-            keywords: ["remote", "internet", "away", "travel", "outside", "cellular", "tailscale", "vpn", "ip", "5910"]
+            keywords: ["remote", "internet", "away", "travel", "outside", "cellular", "tailscale", "vpn", "ip", "5910", "auto switch", "lte"]
         ),
         HelpTopic(
             id: "host-menu-bar",
@@ -377,6 +377,22 @@ private enum HelpCatalog {
             systemImage: "hand.point.up.left",
             tint: .purple,
             keywords: ["touch", "full screen", "fullscreen", "landscape", "scroll wheel", "wheel", "pill", "floating", "gesture", "hide trackpad"]
+        ),
+        HelpTopic(
+            id: "stream-quality",
+            category: .screen,
+            title: "Stream Quality & Lag Control",
+            summary: "Balance sharpness and responsiveness — automatically lighter over Tailscale and mobile data.",
+            location: "Session Settings → Display → Stream Quality",
+            steps: [
+                "Leave Stream Quality on Auto for the best balance: full 60 fps on home Wi-Fi and a lighter, responsive 30 fps stream over Tailscale.",
+                "Pick High for maximum sharpness (1920px • 60 fps • 12 Mbps), Balanced for smooth remote use (1280px • 30 fps • 3 Mbps), or Data Saver for weak mobile connections (960px • 24 fps • 1.2 Mbps).",
+                "Changes apply live without disconnecting — MacPeek automatically drops stale frames when your network slows down so latency stays low."
+            ],
+            tip: "If you ever see lag on mobile data or hotel Wi-Fi, switch to Balanced or Data Saver right inside Session Settings.",
+            systemImage: "speedometer",
+            tint: .orange,
+            keywords: ["quality", "lag", "slow", "delay", "fps", "bitrate", "resolution", "data saver", "balanced", "high", "auto", "tailscale", "bandwidth"]
         ),
         HelpTopic(
             id: "screenshot-gesture",

@@ -48,6 +48,7 @@ enum StreamMessageType: UInt8, Sendable {
     case terminalClose = 34
     case launchApp = 35
     case appIconRequest = 36
+    case setStreamQuality = 37
 
     // Host -> Client
     case authResult = 100
@@ -80,6 +81,78 @@ enum StreamMouseButton: UInt8, Sendable {
     case left = 0
     case right = 1
     case middle = 2
+}
+
+enum StreamQualityMode: UInt8, CaseIterable, Identifiable, Sendable {
+    case auto = 0
+    case high = 1
+    case balanced = 2
+    case dataSaver = 3
+
+    var id: UInt8 { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "Auto"
+        case .high: return "High"
+        case .balanced: return "Balanced"
+        case .dataSaver: return "Data Saver"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto: return "High on Wi-Fi, Balanced on Tailscale"
+        case .high: return "1920px • 60 fps • 12 Mbps"
+        case .balanced: return "1280px • 30 fps • 3 Mbps"
+        case .dataSaver: return "960px • 24 fps • 1.2 Mbps"
+        }
+    }
+
+    func resolvedProfile(isRemote: Bool) -> StreamQualityProfile {
+        switch self {
+        case .auto:
+            return isRemote ? .balanced : .high
+        case .high:
+            return .high
+        case .balanced:
+            return .balanced
+        case .dataSaver:
+            return .dataSaver
+        }
+    }
+}
+
+struct StreamQualityProfile: Equatable, Sendable {
+    let maxWidth: Int
+    let fps: Int
+    let bitrate: Int
+    let maxKeyframeIntervalSeconds: Double
+    let maxInFlightBytes: Int
+
+    static let high = StreamQualityProfile(
+        maxWidth: 1920,
+        fps: 60,
+        bitrate: 12_000_000,
+        maxKeyframeIntervalSeconds: 2.0,
+        maxInFlightBytes: 512 * 1024
+    )
+
+    static let balanced = StreamQualityProfile(
+        maxWidth: 1280,
+        fps: 30,
+        bitrate: 3_000_000,
+        maxKeyframeIntervalSeconds: 1.5,
+        maxInFlightBytes: 256 * 1024
+    )
+
+    static let dataSaver = StreamQualityProfile(
+        maxWidth: 960,
+        fps: 24,
+        bitrate: 1_200_000,
+        maxKeyframeIntervalSeconds: 1.5,
+        maxInFlightBytes: 160 * 1024
+    )
 }
 
 struct PairedCredential: Codable, Equatable, Sendable {
@@ -1045,6 +1118,15 @@ enum StreamCodec {
     static func decodeSetKeepAwake(_ payload: Data) -> UInt16? {
         guard payload.count == 2 else { return nil }
         return readUInt16BE(payload, at: 0)
+    }
+
+    static func encodeSetStreamQuality(_ mode: StreamQualityMode) -> Data {
+        encodePacket(type: .setStreamQuality, payload: Data([mode.rawValue]))
+    }
+
+    static func decodeSetStreamQuality(_ payload: Data) -> StreamQualityMode? {
+        guard payload.count == 1 else { return nil }
+        return StreamQualityMode(rawValue: payload[payload.startIndex])
     }
 
     static func encodeKeepAwakeState(active: Bool, expiresAtUnix: UInt64) -> Data {

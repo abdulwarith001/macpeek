@@ -502,6 +502,15 @@ struct H264VideoCanvasView: UIViewRepresentable {
             if sizeChanged {
                 lastDesktopSize = desktopSize
                 lastBoundsSize = currentBounds
+                // Reset zoom and transform before updating bounds/frame so UIScrollView
+                // never divides the new frame by the previous zoomScale.
+                if scrollView.zoomScale != 1.0 || scrollView.minimumZoomScale > 1.0 {
+                    scrollView.minimumZoomScale = 1.0
+                    scrollView.maximumZoomScale = max(scrollView.maximumZoomScale, 1.0)
+                    scrollView.setZoomScale(1.0, animated: false)
+                }
+                surfaceView.transform = .identity
+                surfaceView.bounds = CGRect(origin: .zero, size: desktopSize)
                 surfaceView.frame = CGRect(origin: .zero, size: desktopSize)
                 scrollView.contentSize = desktopSize
                 fitToBounds(scrollView: scrollView, desktopSize: desktopSize)
@@ -545,6 +554,7 @@ struct H264VideoCanvasView: UIViewRepresentable {
             scrollView.maximumZoomScale = max(minScale * 6.0, 2.5)
             scrollView.zoomScale = minScale
             centerContent(in: scrollView)
+            scrollView.contentOffset = CGPoint(x: -scrollView.contentInset.left, y: -scrollView.contentInset.top)
         }
 
         private func centerContent(in scrollView: UIScrollView) {

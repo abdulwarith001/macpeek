@@ -71,6 +71,24 @@
         </div>
         <div class="changelog-body">
           <div class="changelog-head">
+            <h2>Automatic Local / Tailscale switching &amp; instant stream cleanup</h2>
+            <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/ffa91a5" target="_blank" rel="noopener noreferrer">ffa91a5</a>
+          </div>
+          <ul class="changelog-items" role="list">
+            <li><span class="cl-tag">Fix</span><span>Fixed <strong>MacPeek Host</strong> staying stuck on &ldquo;Currently Sharing&rdquo; after disconnecting, closing the app, or losing Wi-Fi/LTE &mdash; <code>ScreenCaptureKit</code> now stops immediately on normal disconnect, failed writes, or socket errors, with fast TCP keepalive detection (~10 s).</span></li>
+            <li><span class="cl-tag">New</span><span>Added automatic <strong>Local Wi-Fi &harr; Tailscale fallback</strong>: paired Macs with a saved Tailscale address use local Wi-Fi at home and automatically connect over Tailscale when away, without needing two separate cards.</span></li>
+            <li><span class="cl-tag">New</span><span>Added clear route labels on the home card (<strong>Local Wi-Fi</strong> / <strong>Tailscale</strong>) and in the live session top bar (<code>&bull; Local</code> / <code>&bull; Tailscale</code> / <code>&bull; Direct</code>), and stopped manual Tailscale entries from being overwritten by Bonjour during pairing.</span></li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="changelog-entry">
+        <div class="changelog-date-col">
+          <span class="changelog-dot" aria-hidden="true"></span>
+          <time datetime="2026-12-31">December 31, 2026</time>
+        </div>
+        <div class="changelog-body">
+          <div class="changelog-head">
             <h2>Full-Screen Touch Mode, animated scroll wheel &amp; searchable Help &amp; Guide</h2>
             <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/4ce0794" target="_blank" rel="noopener noreferrer">4ce0794</a>
           </div>

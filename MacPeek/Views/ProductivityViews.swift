@@ -2061,7 +2061,9 @@ struct MacQuickControlsOverlay: View {
                         Text("\(Int((volume * 100).rounded()))%")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.8))
-                            .frame(width: 36, alignment: .trailing)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: 42, alignment: .trailing)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)

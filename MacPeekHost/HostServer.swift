@@ -931,6 +931,9 @@ final class HostServer {
         case .moveItemToTrash:
             handleMoveItemToTrash(payload: payload, on: connection)
 
+        case .fileManage:
+            handleFileManage(payload: payload, on: connection)
+
         case .searchFiles:
             handleSearchFiles(payload: payload, on: connection)
 
@@ -1760,6 +1763,106 @@ final class HostServer {
                 StreamCodec.encodeTrashItemResult(requestID: req.requestID, ok: result.ok, message: result.message),
                 on: connection
             )
+        }
+    }
+
+    private func handleFileManage(payload: Data, on connection: NWConnection) {
+        guard let req = StreamCodec.decodeFileManage(payload) else { return }
+        Task.detached(priority: .userInitiated) {
+            let result = Self.performFileManage(req)
+            Self.send(
+                StreamCodec.encodeFileManageResult(requestID: req.requestID, ok: result.ok, message: result.message),
+                on: connection
+            )
+        }
+    }
+
+    nonisolated private static func performFileManage(_ req: StreamCodec.FileManageRequestPayload) -> (ok: Bool, message: String) {
+        guard let normalized = StreamCodec.normalizeRelativePath(req.relativePath), !normalized.isEmpty else {
+            return (false, "Invalid path.")
+        }
+        let parts = normalized.split(separator: "/").map(String.init)
+        guard let first = parts.first,
+              !first.hasPrefix("."),
+              first.lowercased() != "library",
+              first.lowercased() != "applications",
+              !parts.contains(where: { $0.hasPrefix(".") || $0 == ".." }) else {
+            return (false, "This folder or item is protected.")
+        }
+
+        let fm = FileManager.default
+        let homeURL = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL
+        var candidate = homeURL
+        for part in parts {
+            candidate.appendPathComponent(part)
+        }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.path.hasPrefix(homeURL.path + "/") else {
+            return (false, "Only items inside your Home folder can be managed.")
+        }
+        guard fm.fileExists(atPath: resolved.path) else {
+            return (false, "Item no longer exists.")
+        }
+
+        let parentURL = resolved.deletingLastPathComponent()
+
+        switch req.action {
+        case .trash:
+            do {
+                try fm.trashItem(at: resolved, resultingItemURL: nil)
+                return (true, "Moved \"\(resolved.lastPathComponent)\" to Trash.")
+            } catch {
+                return (false, "Couldn't move to Trash: \(error.localizedDescription)")
+            }
+
+        case .rename:
+            guard let rawName = req.newName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawName.isEmpty,
+                  rawName.count <= 200,
+                  !rawName.hasPrefix("."),
+                  !rawName.contains("/"),
+                  !rawName.contains("\\"),
+                  !rawName.contains("\0"),
+                  rawName != ".",
+                  rawName != ".." else {
+                return (false, "Enter a valid name without slashes or leading dots.")
+            }
+            let targetURL = parentURL.appendingPathComponent(rawName)
+            guard targetURL.path != resolved.path else {
+                return (true, "Name unchanged.")
+            }
+            guard !fm.fileExists(atPath: targetURL.path) else {
+                return (false, "\"\(rawName)\" already exists here.")
+            }
+            do {
+                try fm.moveItem(at: resolved, to: targetURL)
+                return (true, "Renamed to \"\(rawName)\".")
+            } catch {
+                return (false, "Couldn't rename: \(error.localizedDescription)")
+            }
+
+        case .duplicate:
+            let originalName = resolved.lastPathComponent
+            let ext = resolved.pathExtension
+            let stem = ext.isEmpty ? originalName : (originalName as NSString).deletingPathExtension
+            var attempt = 1
+            var copyURL: URL
+            repeat {
+                let suffix = attempt == 1 ? " copy" : " copy \(attempt)"
+                let copyName = ext.isEmpty ? "\(stem)\(suffix)" : "\(stem)\(suffix).\(ext)"
+                copyURL = parentURL.appendingPathComponent(copyName)
+                attempt += 1
+            } while fm.fileExists(atPath: copyURL.path) && attempt < 100
+
+            guard !fm.fileExists(atPath: copyURL.path) else {
+                return (false, "Too many copies already exist here.")
+            }
+            do {
+                try fm.copyItem(at: resolved, to: copyURL)
+                return (true, "Created \"\(copyURL.lastPathComponent)\".")
+            } catch {
+                return (false, "Couldn't duplicate: \(error.localizedDescription)")
+            }
         }
     }
 

@@ -43,6 +43,7 @@ final class StreamClient {
     @ObservationIgnored private var pendingControlsRequests: [UInt32: CheckedContinuation<StreamCodec.MacControlsState, Error>] = [:]
     @ObservationIgnored private var pendingStorageRequests: [UInt32: CheckedContinuation<StreamCodec.StorageBreakdownPayload, Error>] = [:]
     @ObservationIgnored private var pendingTrashResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
+    @ObservationIgnored private var pendingFileManageResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
     @ObservationIgnored private var pendingFileResults: [UInt32: CheckedContinuation<(ok: Bool, message: String), Error>] = [:]
     @ObservationIgnored private var earlyFileResults: [UInt32: (ok: Bool, message: String)] = [:]
     @ObservationIgnored private var activeTransferIDs: Set<UInt32> = []
@@ -345,6 +346,15 @@ final class StreamClient {
                             }
                         }
 
+                    case .fileManageResult:
+                        if let result = StreamCodec.decodeFileManageResult(payload) {
+                            await MainActor.run { [weak self] in
+                                self?.pendingFileManageResults.removeValue(forKey: result.requestID)?.resume(
+                                    returning: (result.ok, result.message)
+                                )
+                            }
+                        }
+
                     case .terminalOutput:
                         await MainActor.run { [weak self] in
                             self?.onTerminalOutput?(payload)
@@ -565,6 +575,11 @@ final class StreamClient {
         let trashPending = pendingTrashResults
         pendingTrashResults.removeAll()
         for continuation in trashPending.values {
+            continuation.resume(throwing: error)
+        }
+        let managePending = pendingFileManageResults
+        pendingFileManageResults.removeAll()
+        for continuation in managePending.values {
             continuation.resume(throwing: error)
         }
         onTerminalClosed?(-1, "Disconnected from Mac.")
@@ -1101,6 +1116,34 @@ final class StreamClient {
                 try? await Task.sleep(for: .seconds(10))
                 self?.pendingTrashResults.removeValue(forKey: requestID)?.resume(
                     throwing: StreamError.connectionFailed("Timed out moving item to Trash.")
+                )
+            }
+        }
+    }
+
+    func manageMacFile(
+        action: StreamCodec.FileManageAction,
+        relativePath: String,
+        newName: String? = nil
+    ) async throws -> (ok: Bool, message: String) {
+        guard let conn = connection, case .connected = state else {
+            throw StreamError.connectionClosed
+        }
+        let requestID = nextRequestID
+        nextRequestID &+= 1
+        let req = StreamCodec.FileManageRequestPayload(
+            requestID: requestID,
+            action: action,
+            relativePath: relativePath,
+            newName: newName
+        )
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingFileManageResults[requestID] = continuation
+            Self.send(StreamCodec.encodeFileManage(req), on: conn)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                self?.pendingFileManageResults.removeValue(forKey: requestID)?.resume(
+                    throwing: StreamError.connectionFailed("Timed out updating item on Mac.")
                 )
             }
         }

@@ -60,6 +60,7 @@ enum StreamMessageType: UInt8, Sendable {
     case moveItemToTrash = 46
     case deleteClipboardItem = 47
     case clipboardImageRequest = 48
+    case fileManage = 49
 
     // Host -> Client
     case authResult = 100
@@ -92,6 +93,7 @@ enum StreamMessageType: UInt8, Sendable {
     case storageBreakdown = 127
     case trashItemResult = 128
     case clipboardImageResult = 129
+    case fileManageResult = 130
 }
 
 enum CursorSizeOption: Int, CaseIterable, Identifiable, Sendable {
@@ -1657,6 +1659,48 @@ enum StreamCodec {
     }
 
     static func decodeTrashItemResult(_ payload: Data) -> (requestID: UInt32, ok: Bool, message: String)? {
+        guard payload.count >= 5 else { return nil }
+        let requestID = readUInt32BE(payload, at: 0)
+        let ok = payload[payload.startIndex + 4] != 0
+        let s = payload.startIndex
+        let msg = String(decoding: payload[(s + 5)..<payload.endIndex], as: UTF8.self)
+        return (requestID, ok, msg)
+    }
+
+    // MARK: - File Browser Actions (Rename, Duplicate, Move to Trash)
+
+    enum FileManageAction: String, Codable, Sendable {
+        case rename
+        case duplicate
+        case trash
+    }
+
+    struct FileManageRequestPayload: Codable, Sendable {
+        let requestID: UInt32
+        let action: FileManageAction
+        let relativePath: String
+        let newName: String?
+    }
+
+    static func encodeFileManage(_ req: FileManageRequestPayload) -> Data {
+        let encoded = (try? JSONEncoder().encode(req)) ?? Data()
+        return encodePacket(type: .fileManage, payload: encoded)
+    }
+
+    static func decodeFileManage(_ payload: Data) -> FileManageRequestPayload? {
+        guard !payload.isEmpty, payload.count <= 8192 else { return nil }
+        return try? JSONDecoder().decode(FileManageRequestPayload.self, from: payload)
+    }
+
+    static func encodeFileManageResult(requestID: UInt32, ok: Bool, message: String) -> Data {
+        var data = Data()
+        appendUInt32BE(requestID, to: &data)
+        data.append(ok ? 1 : 0)
+        data.append(Data(message.utf8))
+        return encodePacket(type: .fileManageResult, payload: data)
+    }
+
+    static func decodeFileManageResult(_ payload: Data) -> (requestID: UInt32, ok: Bool, message: String)? {
         guard payload.count >= 5 else { return nil }
         let requestID = readUInt32BE(payload, at: 0)
         let ok = payload[payload.startIndex + 4] != 0

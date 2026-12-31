@@ -355,10 +355,10 @@ private enum HelpCatalog {
                 "Slide two fingers up or down on the trackpad to scroll, or tap with two fingers to right-click.",
                 "Pinch on the Mac display to zoom in, and drag with one finger to pan around the zoomed view."
             ],
-            tip: "In Landscape, you can pick whether the trackpad sits on the right or left inside Settings → Display → Orientation.",
+            tip: "In Landscape, you can pick whether the trackpad sits on the right or left inside Settings → Display → Orientation. To reverse scroll direction across the trackpad, display, and floating wheel, toggle Settings → Controls → Natural Scrolling.",
             systemImage: "rectangle.bottomhalf.inset.filled",
             tint: .blue,
-            keywords: ["trackpad", "mouse", "cursor", "click", "right click", "drag", "scroll", "zoom", "pinch"]
+            keywords: ["trackpad", "mouse", "cursor", "click", "right click", "drag", "scroll", "natural scroll", "reverse scroll", "direction", "zoom", "pinch"]
         ),
         HelpTopic(
             id: "touch-mode",
@@ -546,6 +546,22 @@ private enum HelpCatalog {
             systemImage: "magnifyingglass",
             tint: .teal,
             keywords: ["search", "find", "spotlight", "locate", "show folder", "where is", "file", "folder"]
+        ),
+        HelpTopic(
+            id: "manage-files",
+            category: .files,
+            title: "Rename, Duplicate & Delete Files",
+            summary: "Organize files and folders right from your iPhone in both folder browsing and search results.",
+            location: "Session Settings → Files → Download → ⋯ menu",
+            steps: [
+                "Open the Download browser and navigate to a folder or search for an item.",
+                "Tap the ⋯ button on the right edge of any file or folder row.",
+                "Pick Rename to give it a new name, Duplicate to create a Finder-style copy, or Move to Trash to remove it safely."
+            ],
+            tip: "Move to Trash sends items to your Mac's recoverable Trash — nothing is permanently deleted, and hidden system folders stay protected.",
+            systemImage: "ellipsis.circle",
+            tint: .red,
+            keywords: ["rename", "duplicate", "copy", "delete", "trash", "remove", "manage", "organize", "menu", "file", "folder"]
         ),
 
         // MARK: Audio

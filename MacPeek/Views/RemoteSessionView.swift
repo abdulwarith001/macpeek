@@ -65,6 +65,7 @@ struct RemoteSessionView: View {
     @AppStorage("com.macpeek.display.cursorColor") private var cursorColorRaw = CursorColorOption.classic.rawValue
     @AppStorage("com.macpeek.display.cursorHighContrast") private var cursorHighContrastOutline = true
     @AppStorage("com.macpeek.display.cursorSpeed") private var cursorSpeed = 1.0
+    @AppStorage("com.macpeek.controls.naturalScroll") private var naturalScroll = true
     @AppStorage("com.macpeek.display.touchMode") private var touchMode = false
     @State private var autoHidToolbarForTouchLandscape = false
     @State private var trackpadOnRight = true
@@ -386,6 +387,7 @@ struct RemoteSessionView: View {
                 touchMode: $touchMode,
                 trackpadOnRight: $trackpadOnRight,
                 showKeyBar: $showKeyBar,
+                naturalScroll: $naturalScroll,
                 destinationPath: $sendDestinationPath,
                 isSendingFile: isSendingFile,
                 macAudioEnabled: macAudioEnabled,
@@ -496,7 +498,8 @@ struct RemoteSessionView: View {
                 displayController: displayController,
                 onDisplayScroll: { dx, dy in
                     let pt = cursorController.point
-                    streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
+                    let dir: CGFloat = naturalScroll ? 1 : -1
+                    streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx * dir, dy: dy * dir)
                 },
                 isTouchMode: touchMode,
                 cursorController: cursorController,
@@ -535,7 +538,8 @@ struct RemoteSessionView: View {
                             isKeyboardActive: keyboardActive,
                             onScroll: { dy in
                                 let pt = cursorController.point
-                                streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: 0, dy: dy)
+                                let dir: CGFloat = naturalScroll ? 1 : -1
+                                streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: 0, dy: dy * dir)
                             },
                             onToggleKeyboard: {
                                 keyboardActive.toggle()
@@ -635,7 +639,8 @@ struct RemoteSessionView: View {
             },
             onPixelScroll: { dx, dy in
                 let pt = cursorController.point
-                streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
+                let dir: CGFloat = naturalScroll ? 1 : -1
+                streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx * dir, dy: dy * dir)
             },
             onToggleKeyboard: {
                 keyboardActive.toggle()
@@ -1698,6 +1703,7 @@ private struct SessionSettingsSheet: View {
     @Binding var touchMode: Bool
     @Binding var trackpadOnRight: Bool
     @Binding var showKeyBar: Bool
+    @Binding var naturalScroll: Bool
     @Binding var destinationPath: String
     let isSendingFile: Bool
     let macAudioEnabled: Bool
@@ -1908,6 +1914,10 @@ private struct SessionSettingsSheet: View {
                 Section("Controls") {
                     Toggle(isOn: $showKeyBar) {
                         Label("Modifier Key Bar", systemImage: "command")
+                    }
+
+                    Toggle(isOn: $naturalScroll) {
+                        Label("Natural Scrolling", systemImage: "arrow.up.arrow.down")
                     }
 
                     if hasTVOption, let onSwitchToTV {
@@ -2872,6 +2882,9 @@ private struct MacFileBrowserView: View {
 
     @State private var pendingDownloadFile: StreamCodec.DirFileEntry?
     @State private var pendingDownloadPath: String?
+    @State private var pendingTrashTarget: (name: String, relativePath: String)?
+    @State private var pendingRenameTarget: (name: String, relativePath: String)?
+    @State private var renameInput = ""
     @State private var searchText = ""
     @State private var searchResults: [StreamCodec.SearchResultFile] = []
     @State private var searchFolders: [StreamCodec.SearchResultFolder] = []
@@ -3014,6 +3027,35 @@ private struct MacFileBrowserView: View {
             let sizeText = ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file)
             Text("Download \"\(file.name)\" (\(sizeText)) to your iPhone?")
         }
+        .alert(
+            "Rename Item",
+            isPresented: renameAlertPresented
+        ) {
+            TextField("New name", text: $renameInput)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Cancel", role: .cancel) {
+                pendingRenameTarget = nil
+            }
+            Button("Rename") {
+                submitRename()
+            }
+        } message: {
+            Text("Enter a new name for \"\(pendingRenameTarget?.name ?? "")\".")
+        }
+        .alert(
+            "Move to Trash?",
+            isPresented: trashAlertPresented
+        ) {
+            Button("Cancel", role: .cancel) {
+                pendingTrashTarget = nil
+            }
+            Button("Move to Trash", role: .destructive) {
+                submitTrash()
+            }
+        } message: {
+            Text("\"\(pendingTrashTarget?.name ?? "")\" stays recoverable in your Mac's Trash.")
+        }
         .sheet(item: $exportingFileItem) { item in
             DocumentExportSheet(
                 url: item.url,
@@ -3063,27 +3105,30 @@ private struct MacFileBrowserView: View {
                 Section("Folders") {
                     ForEach(searchFolders) { folder in
                         let parentLabel = (folder.relativePath as NSString).deletingLastPathComponent
-                        Button {
-                            openSearchFolder(folder.relativePath)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(.tint)
-                                    .frame(width: 34, height: 34)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(folder.name)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(parentLabel.isEmpty ? "~" : "~/\(parentLabel)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                        HStack(spacing: 12) {
+                            Button {
+                                openSearchFolder(folder.relativePath)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.fill")
+                                        .foregroundStyle(.tint)
+                                        .frame(width: 34, height: 34)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(folder.name)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(parentLabel.isEmpty ? "~" : "~/\(parentLabel)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+
+                            fileActionsMenu(name: folder.name, relativePath: folder.relativePath)
                         }
                     }
                 }
@@ -3142,6 +3187,8 @@ private struct MacFileBrowserView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Show in folder")
+
+            fileActionsMenu(name: item.name, relativePath: item.relativePath)
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -3173,6 +3220,94 @@ private struct MacFileBrowserView: View {
         searchError = nil
         isSearching = false
         Task { await load(path: folderPath) }
+    }
+
+    private var renameAlertPresented: Binding<Bool> {
+        Binding(
+            get: { pendingRenameTarget != nil },
+            set: { if !$0 { pendingRenameTarget = nil } }
+        )
+    }
+
+    private var trashAlertPresented: Binding<Bool> {
+        Binding(
+            get: { pendingTrashTarget != nil },
+            set: { if !$0 { pendingTrashTarget = nil } }
+        )
+    }
+
+    private func submitRename() {
+        guard let target = pendingRenameTarget else { return }
+        let nextName = renameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingRenameTarget = nil
+        guard !nextName.isEmpty else { return }
+        Task { await runFileAction(.rename, relativePath: target.relativePath, newName: nextName) }
+    }
+
+    private func submitTrash() {
+        guard let target = pendingTrashTarget else { return }
+        pendingTrashTarget = nil
+        Task { await runFileAction(.trash, relativePath: target.relativePath) }
+    }
+
+    private func fileActionsMenu(name: String, relativePath: String) -> some View {
+        Menu {
+            Button {
+                renameInput = name
+                pendingRenameTarget = (name: name, relativePath: relativePath)
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            Button {
+                Task { await runFileAction(.duplicate, relativePath: relativePath) }
+            } label: {
+                Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+            Divider()
+            Button(role: .destructive) {
+                pendingTrashTarget = (name: name, relativePath: relativePath)
+            } label: {
+                Label("Move to Trash", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Options for \(name)")
+    }
+
+    private func runFileAction(
+        _ action: StreamCodec.FileManageAction,
+        relativePath: String,
+        newName: String? = nil
+    ) async {
+        do {
+            let result = try await streamClient.manageMacFile(
+                action: action,
+                relativePath: relativePath,
+                newName: newName
+            )
+            if result.ok {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showLocalToast(result.message)
+                let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedSearch.isEmpty {
+                    scheduleSearch(query: trimmedSearch)
+                } else {
+                    await load(path: currentPath)
+                }
+            } else {
+                errorMessage = result.message
+                showLocalToast(result.message)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            showLocalToast(error.localizedDescription)
+        }
     }
 
     @ViewBuilder
@@ -3230,17 +3365,23 @@ private struct MacFileBrowserView: View {
             } else {
                 ForEach(folders, id: \.self) { folder in
                     let nextPath = currentPath.isEmpty ? folder : "\(currentPath)/\(folder)"
-                    Button {
-                        Task { await load(path: nextPath) }
-                    } label: {
-                        HStack {
-                            Label(folder, systemImage: "folder.fill")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
+                    HStack {
+                        Button {
+                            Task { await load(path: nextPath) }
+                        } label: {
+                            HStack {
+                                Label(folder, systemImage: "folder.fill")
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+
+                        fileActionsMenu(name: folder, relativePath: nextPath)
                     }
                 }
 
@@ -3265,6 +3406,7 @@ private struct MacFileBrowserView: View {
                         Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: file.size), countStyle: .file))
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        fileActionsMenu(name: file.name, relativePath: filePath)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {

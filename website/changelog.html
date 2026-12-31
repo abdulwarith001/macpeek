@@ -71,6 +71,26 @@
         </div>
         <div class="changelog-body">
           <div class="changelog-head">
+            <h2>Adaptive Stream Quality, lag control &amp; pairing reliability over Tailscale</h2>
+            <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/7c650c7" target="_blank" rel="noopener noreferrer">7c650c7</a>
+          </div>
+          <ul class="changelog-items" role="list">
+            <li><span class="cl-tag">New</span><span>Added a live <strong>Stream Quality</strong> picker in <strong>Session Settings &rarr; Display</strong> with <strong>Auto</strong>, <strong>High</strong> (1920px &bull; 60 fps &bull; 12 Mbps), <strong>Balanced</strong> (1280px &bull; 30 fps &bull; 3 Mbps), and <strong>Data Saver</strong> (960px &bull; 24 fps &bull; 1.2 Mbps). <strong>Auto</strong> automatically uses full quality on home Wi-Fi and switches to Balanced over Tailscale or remote networks.</span></li>
+            <li><span class="cl-tag">New</span><span>Added smart TCP backpressure in <code>MacPeekHost</code> that drops stale P-frames when your connection backs up and requests a clean keyframe once caught up &mdash; keeping remote latency low instead of building up multi-second lag.</span></li>
+            <li><span class="cl-tag">Fix</span><span>Stopped transient <code>timed out</code>, <code>closed</code>, or <code>reset</code> errors over Tailscale/LTE from being misclassified as revoked credentials or deleting your saved Keychain pairing key, and doubled the TLS handshake timeout to 12&nbsp;s on both sides.</span></li>
+            <li><span class="cl-tag">Fix</span><span>Fixed the display zooming way in when switching stream quality live by resetting <code>UIScrollView</code> zoom and transform before updating the canvas size.</span></li>
+            <li><span class="cl-tag">New</span><span>Added a <strong>Stream Quality &amp; Lag Control</strong> entry to the in-app <strong>Help &amp; Guide</strong> (30 topics total) and updated Tailscale guidance for single-card auto-switching.</span></li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="changelog-entry">
+        <div class="changelog-date-col">
+          <span class="changelog-dot" aria-hidden="true"></span>
+          <time datetime="2026-12-31">December 31, 2026</time>
+        </div>
+        <div class="changelog-body">
+          <div class="changelog-head">
             <h2>Automatic Local / Tailscale switching &amp; instant stream cleanup</h2>
             <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/ffa91a5" target="_blank" rel="noopener noreferrer">ffa91a5</a>
           </div>

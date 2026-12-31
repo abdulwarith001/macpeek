@@ -67,6 +67,27 @@
       <article class="changelog-entry is-latest">
         <div class="changelog-date-col">
           <span class="changelog-dot" aria-hidden="true"></span>
+          <time datetime="2026-12-31">December 31, 2026</time>
+        </div>
+        <div class="changelog-body">
+          <div class="changelog-head">
+            <h2>Mac Apps switcher, Terminal, System monitor, Spotlight search &amp; Keep Awake</h2>
+            <a class="changelog-commit" href="https://github.com/abdulwarith001/macpeek/commit/6e5fbfd" target="_blank" rel="noopener noreferrer">6e5fbfd</a>
+          </div>
+          <ul class="changelog-items" role="list">
+            <li><span class="cl-tag">New</span><span>Added <strong>Mac Apps</strong> switcher &amp; launcher (top-bar shortcut beside audio, and inside Settings &rarr; Tools) listing all open and installed Mac apps with lazy cached 64&times;64 icons, collapsible sections, search, Active/Open indicators, auto-dismiss on launch, and quit / force quit options.</span></li>
+            <li><span class="cl-tag">New</span><span>Added a native <strong>Terminal</strong> gated behind live Face ID with clean vertical wrapping, backspace/CR redraw handling (no doubled characters or stray <code>%</code> prompt line), quick keys (<code>Ctrl+C</code>, <code>Ctrl+D</code>, <code>Tab</code>, <code>Esc</code>, arrows, <code>Clear</code>), command history, output throttling, process-group cleanup, background wipe/re-lock, a host-side <strong>Allow Remote Terminal</strong> toggle, live session badge, and a clean <strong>Terminal Disabled</strong> state.</span></li>
+            <li><span class="cl-tag">New</span><span>Added <strong>System Monitor</strong> showing live CPU, Memory, free Storage, Battery state, and top apps with helper/tab subprocesses grouped cleanly under full app names (plus an optional background processes toggle and confirmed Force Quit).</span></li>
+            <li><span class="cl-tag">New</span><span>Added home-scoped <strong>Spotlight search</strong> inside <strong>Download</strong> returning matching <strong>Folders</strong> and <strong>Files</strong>, with a <strong>Show Folder</strong> button and swipe action on every file result.</span></li>
+            <li><span class="cl-tag">New</span><span>Added <strong>Keep Mac Awake</strong> timer controls (Off, 30 min, 1 hr, 2 hr, Until I Turn Off) synced live with <code>MacPeekHost</code>.</span></li>
+            <li><span class="cl-tag">Fix</span><span>Prevented the black app-lock privacy shield from covering in-app Face ID prompts (Terminal, Mac Unlock, and Face ID Unlock settings) while keeping immediate locking on backgrounding.</span></li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="changelog-entry">
+        <div class="changelog-date-col">
+          <span class="changelog-dot" aria-hidden="true"></span>
           <time datetime="2026-12-30">December 30, 2026</time>
         </div>
         <div class="changelog-body">

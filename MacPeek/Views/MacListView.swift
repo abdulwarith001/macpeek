@@ -143,7 +143,7 @@ struct MacListView: View {
                     Button {
                         showingSetupGuide = true
                     } label: {
-                        Label("Setup Guide & Remote Access", systemImage: "questionmark.circle")
+                        Label("Help & Guide", systemImage: "questionmark.circle")
                             .font(.subheadline)
                     }
                 }
@@ -232,7 +232,7 @@ struct MacListView: View {
                 try? await Task.sleep(for: .milliseconds(700))
             }
             .sheet(isPresented: $showingSetupGuide) {
-                SetupGuideSheet()
+                HelpGuideView(showsDismissButton: true)
             }
             .sheet(isPresented: $showingTVRemote, onDismiss: {
                 savedTVStore.reload()
@@ -919,51 +919,6 @@ struct MacListView: View {
             }
             return savedService.caseInsensitiveCompare(serviceName) == .orderedSame
         })
-    }
-}
-
-private struct SetupGuideSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("1. Install MacPeek Host") {
-                    Text("Download MacPeek Host on your Mac and move it to Applications.")
-                        .font(.subheadline)
-                    Link(destination: StreamConstants.websiteURL) {
-                        Label("Visit macpeek.enigmare.xyz", systemImage: "arrow.up.right.square")
-                    }
-                }
-
-                Section("2. Grant Mac Permissions") {
-                    Label("Screen Recording — streams your Mac screen at 60 fps", systemImage: "rectangle.dashed.badge.record")
-                        .font(.subheadline)
-                    Label("Accessibility — enables mouse, trackpad, scroll & keys", systemImage: "hand.point.up.left")
-                        .font(.subheadline)
-                }
-
-                Section("3. Pair Once") {
-                    Text("Click MacPeek Host in your Mac's menu bar → Pair New Device, tap Scan QR in MacPeek, and point your camera at the code. After pairing, both devices reconnect automatically using a 256-bit Keychain key.")
-                        .font(.subheadline)
-                }
-
-                Section("Use Away from Home (Optional)") {
-                    Text("Install Tailscale on your Mac and iPhone, turn it on, then tap + in MacPeek and enter your Mac's Tailscale IP (100.x.y.z, port 5910).")
-                        .font(.subheadline)
-                    Text("MacPeek stays double-encrypted (Tailscale WireGuard + ECDHE-PSK TLS) with zero port forwarding.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Setup Guide")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
     }
 }
 

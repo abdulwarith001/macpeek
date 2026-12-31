@@ -30,6 +30,7 @@
 		A100001D0000000000000001 /* WakeOnLANService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001D0000000000000001 /* WakeOnLANService.swift */; };
 		A100001C0000000000000001 /* AppLockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001C0000000000000001 /* AppLockView.swift */; };
 		A100001E0000000000000001 /* ProductivityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001E0000000000000001 /* ProductivityViews.swift */; };
+		A100001F0000000000000001 /* HelpGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001F0000000000000001 /* HelpGuideView.swift */; };
 		A10000100000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000100000000000000001 /* Assets.xcassets */; };
 		A20000020000000000000001 /* StreamProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* StreamProtocolTests.swift */; };
 		A30000010000000000000001 /* StreamProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* StreamProtocol.swift */; };
@@ -79,6 +80,7 @@
 		B100001D0000000000000001 /* WakeOnLANService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeOnLANService.swift; sourceTree = "<group>"; };
 		B100001C0000000000000001 /* AppLockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockView.swift; sourceTree = "<group>"; };
 		B100001E0000000000000001 /* ProductivityViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductivityViews.swift; sourceTree = "<group>"; };
+		B100001F0000000000000001 /* HelpGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpGuideView.swift; sourceTree = "<group>"; };
 		B10000100000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B10000110000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B20000020000000000000001 /* StreamProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamProtocolTests.swift; sourceTree = "<group>"; };
@@ -186,6 +188,7 @@
 				B10000120000000000000001 /* TrackpadView.swift */,
 				B100001C0000000000000001 /* AppLockView.swift */,
 				B100001E0000000000000001 /* ProductivityViews.swift */,
+				B100001F0000000000000001 /* HelpGuideView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -396,6 +399,7 @@
 				A100001D0000000000000001 /* WakeOnLANService.swift in Sources */,
 				A100001C0000000000000001 /* AppLockView.swift in Sources */,
 				A100001E0000000000000001 /* ProductivityViews.swift in Sources */,
+				A100001F0000000000000001 /* HelpGuideView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

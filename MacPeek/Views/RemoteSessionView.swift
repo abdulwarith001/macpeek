@@ -60,6 +60,8 @@ struct RemoteSessionView: View {
     @State private var hasRenderedFirstFrame = false
     @State private var isCurrentlyLandscape = false
     @AppStorage("com.macpeek.display.orientationMode") private var orientationModeRaw = SessionOrientationMode.auto.rawValue
+    @AppStorage("com.macpeek.display.touchMode") private var touchMode = false
+    @State private var autoHidToolbarForTouchLandscape = false
     @State private var trackpadOnRight = true
     @State private var pausedInBackground = false
     @State private var isMacLocked = false
@@ -111,14 +113,15 @@ struct RemoteSessionView: View {
 
                 GeometryReader { geo in
                     let isWide = geo.size.width > geo.size.height
+                    let showTrackpad = isConnected && !touchMode
                     let totalW = geo.size.width
                     let totalH = geo.size.height
                     let dividerSize: CGFloat = 1
                     let padW = min(max(totalW * 0.27, 175), 240)
                     let padH = min(max(totalH * 0.34, 210), 290)
-                    let deskW = isConnected && isWide ? max(0, totalW - padW - dividerSize) : totalW
-                    let deskH = isConnected && !isWide ? max(0, totalH - padH - dividerSize) : totalH
-                    let deskX: CGFloat = (isConnected && isWide && !trackpadOnRight) ? (padW + dividerSize) : 0
+                    let deskW = showTrackpad && isWide ? max(0, totalW - padW - dividerSize) : totalW
+                    let deskH = showTrackpad && !isWide ? max(0, totalH - padH - dividerSize) : totalH
+                    let deskX: CGFloat = (showTrackpad && isWide && !trackpadOnRight) ? (padW + dividerSize) : 0
                     let padX: CGFloat = isWide ? (trackpadOnRight ? (deskW + dividerSize) : 0) : 0
                     let padY: CGFloat = isWide ? 0 : (deskH + dividerSize)
                     let divX: CGFloat = isWide ? (trackpadOnRight ? deskW : padW) : 0
@@ -129,7 +132,7 @@ struct RemoteSessionView: View {
                             .frame(width: deskW, height: deskH)
                             .offset(x: deskX, y: 0)
 
-                        if isConnected {
+                        if showTrackpad {
                             Rectangle()
                                 .fill(Color.white.opacity(0.12))
                                 .frame(
@@ -149,12 +152,19 @@ struct RemoteSessionView: View {
                     .frame(width: totalW, height: totalH, alignment: .topLeading)
                     .onAppear {
                         isCurrentlyLandscape = isWide
+                        syncToolbarForTouchLandscape(isWide: isWide, isTouch: touchMode)
                     }
                     .onChange(of: isWide) { _, newWide in
                         isCurrentlyLandscape = newWide
+                        syncToolbarForTouchLandscape(isWide: newWide, isTouch: touchMode)
+                        resetZoomToken += 1
+                    }
+                    .onChange(of: touchMode) { _, newTouch in
+                        syncToolbarForTouchLandscape(isWide: isCurrentlyLandscape, isTouch: newTouch)
                         resetZoomToken += 1
                     }
                 }
+                .ignoresSafeArea(edges: (isConnected && touchMode && isCurrentlyLandscape) ? .vertical : [])
 
                 if showKeyBar && isConnected {
                     MacKeyBarView(
@@ -194,6 +204,7 @@ struct RemoteSessionView: View {
                     HStack {
                         Spacer()
                         Button {
+                            autoHidToolbarForTouchLandscape = false
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 showToolbar = true
                             }
@@ -304,6 +315,7 @@ struct RemoteSessionView: View {
                         setMacAudioEnabled(true, showFeedback: false)
                     }
                     applyOrientationMode(forceResetZoom: false)
+                    syncToolbarForTouchLandscape(isWide: isCurrentlyLandscape, isTouch: touchMode)
                 }
             } else if case .failed(let message, let needsPIN) = newState, needsPIN {
                 resumeAudioOnActive = false
@@ -319,6 +331,7 @@ struct RemoteSessionView: View {
                 streamClient: streamClient,
                 orientationMode: orientationMode,
                 isCurrentlyLandscape: isCurrentlyLandscape,
+                touchMode: $touchMode,
                 trackpadOnRight: $trackpadOnRight,
                 showKeyBar: $showKeyBar,
                 destinationPath: $sendDestinationPath,
@@ -408,11 +421,51 @@ struct RemoteSessionView: View {
                     let pt = cursorController.point
                     streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: dx, dy: dy)
                 },
+                isTouchMode: touchMode,
+                onCursorMoveDelta: { dx, dy in
+                    let next = cursorController.moveBy(dx: dx, dy: dy)
+                    streamClient.sendPointerMove(x: Int(next.x), y: Int(next.y))
+                },
+                onCursorClick: { button, count in
+                    let pt = cursorController.point
+                    streamClient.sendClick(x: Int(pt.x), y: Int(pt.y), button: button, count: count)
+                },
+                cursorPointProvider: {
+                    cursorController.point
+                },
                 onThreeFingerSwipeDown: {
                     guard isConnected, !keyboardActive, !isSendingFile else { return }
                     triggerShutterFlashAndScreenshot()
                 }
             )
+
+            if isConnected && touchMode {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        TouchModeFloatingPill(
+                            isKeyboardActive: keyboardActive,
+                            onScroll: { dy in
+                                let pt = cursorController.point
+                                streamClient.sendPixelScroll(x: Int(pt.x), y: Int(pt.y), dx: 0, dy: dy)
+                            },
+                            onToggleKeyboard: {
+                                keyboardActive.toggle()
+                            },
+                            onShowTrackpad: {
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    touchMode = false
+                                    resetZoomToken += 1
+                                }
+                            }
+                        )
+                        .padding(.trailing, 12)
+                        .padding(.bottom, 18)
+                    }
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
 
             if showShutterFlash {
                 Color.white
@@ -691,6 +744,22 @@ struct RemoteSessionView: View {
             streamClient.connect(endpoint: endpoint, authMode: target.authMode)
         } else if let host = target.host {
             streamClient.connect(host: host, port: target.port, authMode: target.authMode)
+        }
+    }
+
+    private func syncToolbarForTouchLandscape(isWide: Bool, isTouch: Bool) {
+        if isConnected && isWide && isTouch {
+            if showToolbar {
+                autoHidToolbarForTouchLandscape = true
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showToolbar = false
+                }
+            }
+        } else if autoHidToolbarForTouchLandscape {
+            autoHidToolbarForTouchLandscape = false
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showToolbar = true
+            }
         }
     }
 
@@ -1371,6 +1440,7 @@ private struct SessionSettingsSheet: View {
     let streamClient: StreamClient
     let orientationMode: SessionOrientationMode
     let isCurrentlyLandscape: Bool
+    @Binding var touchMode: Bool
     @Binding var trackpadOnRight: Bool
     @Binding var showKeyBar: Bool
     @Binding var destinationPath: String
@@ -1472,6 +1542,10 @@ private struct SessionSettingsSheet: View {
                 }
 
                 Section("Display") {
+                    Toggle(isOn: $touchMode) {
+                        Label("Full-Screen Touch Mode", systemImage: "hand.point.up.left")
+                    }
+
                     NavigationLink {
                         OrientationPickerView(
                             initialMode: orientationMode,
@@ -1558,6 +1632,14 @@ private struct SessionSettingsSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                    }
+                }
+
+                Section("Help") {
+                    NavigationLink {
+                        HelpGuideView(showsDismissButton: false)
+                    } label: {
+                        Label("Help & Guide", systemImage: "questionmark.circle")
                     }
                 }
             }
@@ -1723,6 +1805,151 @@ private struct FaceIDUnlockSettingsView: View {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         }
+    }
+}
+
+private struct TouchModeFloatingPill: View {
+    let isKeyboardActive: Bool
+    let onScroll: (CGFloat) -> Void
+    let onToggleKeyboard: () -> Void
+    let onShowTrackpad: () -> Void
+
+    @State private var lastDragY: CGFloat?
+    @State private var wheelOffset: CGFloat = 0
+    @State private var isScrolling = false
+    @State private var accumulatedTick: CGFloat = 0
+
+    private let wheelHeight: CGFloat = 82
+    private let ridgeSpacing: CGFloat = 11
+
+    var body: some View {
+        VStack(spacing: 8) {
+            // Animated 3D-shaded rolling Scroll Wheel seat
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.05),
+                                Color.white.opacity(isScrolling ? 0.18 : 0.12),
+                                Color.white.opacity(0.05)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(isScrolling ? Color.accentColor.opacity(0.55) : Color.white.opacity(0.1), lineWidth: 0.75)
+                    )
+
+                // Rolling knurled ridges wrapping seamlessly inside the wheel window
+                Canvas { context, size in
+                    let centerY = size.height / 2
+                    let maxDist = centerY
+                    let wrapped = wheelOffset.truncatingRemainder(dividingBy: ridgeSpacing)
+                    let baseOffset = wrapped < 0 ? wrapped + ridgeSpacing : wrapped
+
+                    var y = -ridgeSpacing + baseOffset
+                    while y <= size.height + ridgeSpacing {
+                        let dist = abs(y - centerY)
+                        let normalized = min(1.0, dist / maxDist)
+                        // Cosine-like cylinder falloff: center ridge is brightest and widest.
+                        let prominence = max(0.0, 1.0 - normalized * normalized)
+                        let width = 8.0 + prominence * 13.0
+                        let height = 1.6 + prominence * 0.9
+                        let alpha = (isScrolling ? 0.22 : 0.14) + prominence * (isScrolling ? 0.72 : 0.52)
+
+                        let rect = CGRect(
+                            x: (size.width - width) / 2,
+                            y: y - height / 2,
+                            width: width,
+                            height: height
+                        )
+                        let path = Path(roundedRect: rect, cornerRadius: height / 2)
+                        context.fill(path, with: .color(.white.opacity(alpha)))
+                        y += ridgeSpacing
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .allowsHitTesting(false)
+            }
+            .frame(width: 36, height: wheelHeight)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let y = value.location.y
+                        guard let prev = lastDragY else {
+                            lastDragY = y
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                isScrolling = true
+                            }
+                            return
+                        }
+                        let delta = y - prev
+                        lastDragY = y
+                        if abs(delta) > 0.15 {
+                            wheelOffset += delta * 0.85
+                            onScroll(delta * 4.5)
+                            accumulatedTick += abs(delta)
+                            if accumulatedTick >= 20 {
+                                accumulatedTick = 0
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        lastDragY = nil
+                        accumulatedTick = 0
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isScrolling = false
+                        }
+                    }
+            )
+            .accessibilityLabel("Scroll wheel")
+
+            Divider()
+                .frame(width: 24)
+                .overlay(Color.white.opacity(0.2))
+
+            // Keyboard seat
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onToggleKeyboard()
+            } label: {
+                Image(systemName: isKeyboardActive ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isKeyboardActive ? Color.accentColor : .white)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        isKeyboardActive ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.08),
+                        in: Circle()
+                    )
+            }
+            .accessibilityLabel(isKeyboardActive ? "Hide keyboard" : "Show keyboard")
+
+            // Trackpad mode seat
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onShowTrackpad()
+            } label: {
+                Image(systemName: "rectangle.bottomhalf.inset.filled")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.08), in: Circle())
+            }
+            .accessibilityLabel("Show trackpad")
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .environment(\.colorScheme, .dark)
     }
 }
 

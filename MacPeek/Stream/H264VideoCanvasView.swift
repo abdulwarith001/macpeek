@@ -234,6 +234,10 @@ struct H264VideoCanvasView: UIViewRepresentable {
     let resetZoomToken: Int
     let displayController: H264DisplayController
     let onDisplayScroll: (CGFloat, CGFloat) -> Void
+    var isTouchMode: Bool = false
+    var onCursorMoveDelta: ((CGFloat, CGFloat) -> Void)? = nil
+    var onCursorClick: ((StreamMouseButton, Int) -> Void)? = nil
+    var cursorPointProvider: (() -> CGPoint)? = nil
     var onThreeFingerSwipeDown: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -270,6 +274,7 @@ struct H264VideoCanvasView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIScrollView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.syncGestureMode(for: uiView)
         let needsFit = context.coordinator.lastResetToken != resetZoomToken
         context.coordinator.lastResetToken = resetZoomToken
         context.coordinator.update(desktopSize: desktopSize, forceFit: needsFit)
@@ -285,6 +290,12 @@ struct H264VideoCanvasView: UIViewRepresentable {
         private var lastDesktopSize: CGSize = .zero
         private var lastBoundsSize: CGSize = .zero
         private var displayScrollPan: UIPanGestureRecognizer?
+        private var touchCursorPan: UIPanGestureRecognizer?
+        private var touchSingleTap: UITapGestureRecognizer?
+        private var touchDoubleTap: UITapGestureRecognizer?
+        private var touchTwoFingerTap: UITapGestureRecognizer?
+        private var touchTwoFingerScroll: UIPanGestureRecognizer?
+        private var classicDoubleTapZoom: UITapGestureRecognizer?
 
         init(parent: H264VideoCanvasView) {
             self.parent = parent
@@ -294,9 +305,9 @@ struct H264VideoCanvasView: UIViewRepresentable {
             let doubleTapZoom = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTapZoom(_:)))
             doubleTapZoom.numberOfTapsRequired = 2
             scrollView.addGestureRecognizer(doubleTapZoom)
+            self.classicDoubleTapZoom = doubleTapZoom
 
-            // 1-finger drag right on the display scrolls smoothly when at fit scale.
-            // Once zoomed in, this gesture steps aside so normal 1-finger panning works.
+            // Classic mode: 1-finger drag right on the display scrolls smoothly when at fit scale.
             let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleDisplayScroll(_:)))
             scrollPan.minimumNumberOfTouches = 1
             scrollPan.maximumNumberOfTouches = 1
@@ -305,17 +316,160 @@ struct H264VideoCanvasView: UIViewRepresentable {
             scrollView.panGestureRecognizer.require(toFail: scrollPan)
             self.displayScrollPan = scrollPan
 
+            // Touch (Full-Screen) mode: steer the real Mac cursor anywhere on the display.
+            let cursorPan = UIPanGestureRecognizer(target: self, action: #selector(handleTouchCursorPan(_:)))
+            cursorPan.minimumNumberOfTouches = 1
+            cursorPan.maximumNumberOfTouches = 1
+            cursorPan.delegate = self
+            scrollView.addGestureRecognizer(cursorPan)
+            self.touchCursorPan = cursorPan
+
+            let twoFingerScroll = UIPanGestureRecognizer(target: self, action: #selector(handleTouchTwoFingerScroll(_:)))
+            twoFingerScroll.minimumNumberOfTouches = 2
+            twoFingerScroll.maximumNumberOfTouches = 2
+            twoFingerScroll.delegate = self
+            scrollView.addGestureRecognizer(twoFingerScroll)
+            self.touchTwoFingerScroll = twoFingerScroll
+
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleTouchSingleTap(_:)))
+            singleTap.numberOfTapsRequired = 1
+            singleTap.numberOfTouchesRequired = 1
+            singleTap.delegate = self
+
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleTouchDoubleTap(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.numberOfTouchesRequired = 1
+            doubleTap.delegate = self
+            singleTap.require(toFail: doubleTap)
+
+            let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTouchTwoFingerTap(_:)))
+            twoFingerTap.numberOfTapsRequired = 1
+            twoFingerTap.numberOfTouchesRequired = 2
+            twoFingerTap.delegate = self
+
+            scrollView.addGestureRecognizer(singleTap)
+            scrollView.addGestureRecognizer(doubleTap)
+            scrollView.addGestureRecognizer(twoFingerTap)
+            self.touchSingleTap = singleTap
+            self.touchDoubleTap = doubleTap
+            self.touchTwoFingerTap = twoFingerTap
+
             // Strictly 3-finger swipe down on the live Mac display only (never trackpad or controls).
             let threeFingerSwipe = StrictThreeFingerSwipeDownGesture(target: self, action: #selector(handleThreeFingerSwipeDown(_:)))
             threeFingerSwipe.delegate = self
             scrollView.addGestureRecognizer(threeFingerSwipe)
+
+            syncGestureMode(for: scrollView)
+        }
+
+        func syncGestureMode(for scrollView: UIScrollView) {
+            let touch = parent.isTouchMode
+            classicDoubleTapZoom?.isEnabled = !touch
+            displayScrollPan?.isEnabled = !touch
+            scrollView.panGestureRecognizer.isEnabled = !touch
+
+            touchCursorPan?.isEnabled = touch
+            touchSingleTap?.isEnabled = touch
+            touchDoubleTap?.isEnabled = touch
+            touchTwoFingerTap?.isEnabled = touch
+            touchTwoFingerScroll?.isEnabled = touch
         }
 
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            gestureRecognizer is StrictThreeFingerSwipeDownGesture || otherGestureRecognizer is StrictThreeFingerSwipeDownGesture
+            if gestureRecognizer is StrictThreeFingerSwipeDownGesture || otherGestureRecognizer is StrictThreeFingerSwipeDownGesture {
+                return true
+            }
+            // Allow 2-finger pinch zoom simultaneously with 2-finger scroll in Touch Mode.
+            if parent.isTouchMode,
+               (gestureRecognizer === touchTwoFingerScroll && otherGestureRecognizer is UIPinchGestureRecognizer)
+                || (otherGestureRecognizer === touchTwoFingerScroll && gestureRecognizer is UIPinchGestureRecognizer) {
+                return true
+            }
+            return false
+        }
+
+        @objc private func handleTouchCursorPan(_ gesture: UIPanGestureRecognizer) {
+            guard parent.isTouchMode, let view = gesture.view, gesture.state == .changed else { return }
+            let delta = gesture.translation(in: view)
+            gesture.setTranslation(.zero, in: view)
+
+            let referenceWidth: CGFloat = 290
+            let baseScale = max(1.0, parent.desktopSize.width / referenceWidth)
+            let speed = hypot(delta.x, delta.y)
+            let accel = min(2.4, 0.8 + speed * 0.05)
+            let dx = delta.x * baseScale * accel * 0.62
+            let dy = delta.y * baseScale * accel * 0.62
+            parent.onCursorMoveDelta?(dx, dy)
+            keepCursorVisibleIfZoomed()
+        }
+
+        @objc private func handleTouchSingleTap(_ gesture: UITapGestureRecognizer) {
+            guard parent.isTouchMode, gesture.state == .ended else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            parent.onCursorClick?(.left, 1)
+        }
+
+        @objc private func handleTouchDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard parent.isTouchMode, gesture.state == .ended else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            parent.onCursorClick?(.left, 2)
+        }
+
+        @objc private func handleTouchTwoFingerTap(_ gesture: UITapGestureRecognizer) {
+            guard parent.isTouchMode, gesture.state == .ended else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            parent.onCursorClick?(.right, 1)
+        }
+
+        @objc private func handleTouchTwoFingerScroll(_ gesture: UIPanGestureRecognizer) {
+            guard parent.isTouchMode, let view = gesture.view, gesture.state == .changed else { return }
+            let delta = gesture.translation(in: view)
+            gesture.setTranslation(.zero, in: view)
+            let speed = hypot(delta.x, delta.y)
+            let scrollGain = min(7.0, 2.6 + speed * 0.22)
+            parent.onDisplayScroll(delta.x * scrollGain, delta.y * scrollGain)
+        }
+
+        /// When zoomed in during Touch Mode, gently pan the scroll view so the cursor stays visible.
+        private func keepCursorVisibleIfZoomed() {
+            guard let scrollView,
+                  let cursorPt = parent.cursorPointProvider?(),
+                  parent.desktopSize.width > 0, parent.desktopSize.height > 0,
+                  scrollView.zoomScale > scrollView.minimumZoomScale * 1.1 else {
+                return
+            }
+            let scale = scrollView.zoomScale
+            let targetX = cursorPt.x * scale
+            let targetY = cursorPt.y * scale
+            let margin: CGFloat = 56
+            let visible = CGRect(origin: scrollView.contentOffset, size: scrollView.bounds.size)
+            var nextOffset = scrollView.contentOffset
+
+            if targetX < visible.minX + margin {
+                nextOffset.x = targetX - margin
+            } else if targetX > visible.maxX - margin {
+                nextOffset.x = targetX - visible.width + margin
+            }
+            if targetY < visible.minY + margin {
+                nextOffset.y = targetY - margin
+            } else if targetY > visible.maxY - margin {
+                nextOffset.y = targetY - visible.height + margin
+            }
+
+            let minX = -scrollView.contentInset.left
+            let maxX = max(minX, scrollView.contentSize.width - visible.width + scrollView.contentInset.right)
+            let minY = -scrollView.contentInset.top
+            let maxY = max(minY, scrollView.contentSize.height - visible.height + scrollView.contentInset.bottom)
+            nextOffset.x = min(max(minX, nextOffset.x), maxX)
+            nextOffset.y = min(max(minY, nextOffset.y), maxY)
+
+            if abs(nextOffset.x - scrollView.contentOffset.x) > 0.5
+                || abs(nextOffset.y - scrollView.contentOffset.y) > 0.5 {
+                scrollView.setContentOffset(nextOffset, animated: false)
+            }
         }
 
         @objc private func handleThreeFingerSwipeDown(_ gesture: StrictThreeFingerSwipeDownGesture) {
